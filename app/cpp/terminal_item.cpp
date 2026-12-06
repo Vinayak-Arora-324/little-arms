@@ -2116,12 +2116,14 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
     }
 
     if (tracking) {
-        // One event per axis: Rex reports one wheel button for each, and
-        // only the vertical one when both are set.
+        // Rex's handleWheelMouseTracking inspects only the sign of delta_x /
+        // delta_y and emits a single mouse wheel press per event, so emit one
+        // event per accumulated line/column on each axis (matching Ghostty's
+        // mouseReport loop and alternateScroll below).
         const QPointF p = event->position();
         const qreal adjY = std::max<qreal>(0.0, p.y() - m_anchorOffset);
         const QPoint pixel = devicePixel(p);
-        const auto send = [&](int deltaX, int deltaY) {
+        const auto send = [&](int deltaX, int deltaY, int count) {
             QJsonObject payload;
             payload[u"delta_x"] = deltaX;
             payload[u"delta_y"] = deltaY;
@@ -2133,12 +2135,14 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
             // Without it Rex guesses one from the cell.
             payload[u"pixel"] = QJsonObject{{u"x"_s, pixel.x()}, {u"y"_s, pixel.y()}};
             payload[u"mods"] = modsString(event->modifiers());
-            emit wheelInput(QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
+            const QString json = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+            for (int i = 0; i < count; ++i)
+                emit wheelInput(json);
         };
         if (dy)
-            send(0, dy);
+            send(0, dy > 0 ? 1 : -1, std::abs(dy));
         if (dx)
-            send(dx, 0);
+            send(dx > 0 ? 1 : -1, 0, std::abs(dx));
     } else if (alternateScroll) {
         // Up or Down for each line, in the cursor-key mode the program set,
         // written as-is like Ghostty does, so key bindings and the Kitty
