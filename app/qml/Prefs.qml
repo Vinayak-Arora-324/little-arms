@@ -14,11 +14,12 @@ Settings {
     property int tabIconCount: 3                      // 0..5
     property bool sidebarVisible: true
     property real sidebarWidth: 240
-    property int sidebarTextSize: 0                   // 0 = system, 11..16 px
+    property int sidebarTextSize: 0                   // 0 = system (13 px), 11..22 px
     property bool showsNavigationButtons: false
     property bool vimMotionsInSearch: true
 
     // Appearance & panes.
+    property real uiScale: 1.0                        // 0.75..2.5 (applies on restart via QT_SCALE_FACTOR)
     property string colorScheme: "auto"               // auto, light, dark
     property string cornerStyle: "rex"                // rex, hyprland
     property bool tintWithTheme: true

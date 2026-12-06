@@ -12,6 +12,12 @@ Column {
     property string grouping: Prefs.activityGrouping || "priority"
     property bool includeIdle: !!Prefs.showsIdleProgramsInActivity
     property real rowWidth: width
+    property int textSize: 13
+    readonly property int headerTextSize: Math.max(10, textSize - 1)
+    readonly property int subTextSize: Math.max(10, textSize - 2)
+    readonly property int scaleDelta: Math.max(0, textSize - 13)
+    readonly property int minRowHeight: 46 + Math.round(scaleDelta * 2.5)
+    readonly property int iconSize: 20 + Math.round(scaleDelta * 0.8)
     signal picked()
 
     // (blockId, statusId, record) => unread, from Main; picks which pane a
@@ -52,7 +58,7 @@ Column {
         text: "Nothing to see yet. Programs that report their status, like Claude Code, show up here while they work."
         color: Style.t.textTertiary
         font.family: Style.uiFont
-        font.pixelSize: 12
+        font.pixelSize: list.headerTextSize
         lineHeight: 1.2
     }
 
@@ -75,7 +81,7 @@ Column {
                 bottomPadding: 4
                 color: Style.t.textSecondary
                 font.family: Style.uiFont
-                font.pixelSize: 12
+                font.pixelSize: list.headerTextSize
                 font.weight: Font.DemiBold
             }
 
@@ -85,7 +91,7 @@ Column {
                     id: row
                     required property var modelData
                     width: list.rowWidth
-                    height: 46
+                    height: Math.max(list.minRowHeight, rowTextCol.implicitHeight + 14)
                     radius: Style.r(12)
                     color: rowMouse.containsMouse ? Qt.alpha(Style.t.text, 0.06) : "transparent"
 
@@ -94,7 +100,7 @@ Column {
                         x: 10
                         anchors.verticalCenter: parent.verticalCenter
                         glyphs: row.modelData.glyphs
-                        size: 20
+                        size: list.iconSize
                     }
                     StatusDot {
                         x: icon.x + icon.width - 5
@@ -105,6 +111,7 @@ Column {
                         size: 8
                     }
                     Column {
+                        id: rowTextCol
                         anchors.left: icon.right
                         anchors.leftMargin: 10
                         anchors.right: parent.right
@@ -118,7 +125,7 @@ Column {
                             elide: Text.ElideRight
                             color: Style.t.text
                             font.family: Style.uiFont
-                            font.pixelSize: 13
+                            font.pixelSize: list.textSize
                             renderType: Text.NativeRendering
                         }
                         // The status elides on its own, so a long message
@@ -139,7 +146,7 @@ Column {
                                 color: row.modelData.state === "blocked" ? Style.t.accentText
                                      : row.modelData.state === "error" ? Style.t.dangerText : Style.t.textSecondary
                                 font.family: Style.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: list.subTextSize
                                 renderType: Text.NativeRendering
                             }
                             Text {
@@ -153,7 +160,7 @@ Column {
                                 textFormat: Text.PlainText
                                 color: Style.t.textTertiary
                                 font.family: Style.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: list.subTextSize
                                 renderType: Text.NativeRendering
                             }
                         }

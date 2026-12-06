@@ -82,6 +82,17 @@ Item {
             renderType: Text.NativeRendering
         }
         Text {
+            visible: !!row.spec && !!row.spec.requiresRestart && Math.abs(Number(row.value) - Style.startupUiScale) > 0.001
+            width: parent.width
+            text: "Restart Little Arms to apply this change."
+            textFormat: Text.PlainText
+            color: Style.t.accentText
+            font.family: Style.uiFont
+            font.pixelSize: 11
+            wrapMode: Text.Wrap
+            renderType: Text.NativeRendering
+        }
+        Text {
             visible: !!row.problem
             width: parent.width
             text: row.problem

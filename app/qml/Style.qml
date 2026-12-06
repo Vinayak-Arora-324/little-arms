@@ -6,6 +6,9 @@ import LittleArms
 // themes) plus corner, density, font, and motion rules.
 QtObject {
     readonly property var t: JSON.parse(Theme.tokensJson)
+    // Scale active when this process started, so Settings can show when a restart is needed.
+    property real startupUiScale: 1.0
+    Component.onCompleted: startupUiScale = Prefs.uiScale
 
     readonly property bool hyprCorners: Prefs.cornerStyle === "hyprland"
     readonly property bool compactPanes: Prefs.paneDensity === "compact"

@@ -34,6 +34,20 @@ var rows = [
       title: "Remote Control", desc: "Let Rex and other clients perform actions in this app." },
 
     // Interface
+    { key: "uiScale", page: "interface", section: "Appearance", control: "menu", requiresRestart: true,
+      title: "Interface scale", desc: "Scale the entire interface size (sidebar, tabs, pane headers, menus, icons, and settings). Restart Little Arms to apply.",
+      choices: [
+          { id: 0.85, title: "85%" },
+          { id: 0.9, title: "90%" },
+          { id: 1.0, title: "100% (Default)" },
+          { id: 1.1, title: "110%" },
+          { id: 1.25, title: "125%" },
+          { id: 1.35, title: "135%" },
+          { id: 1.5, title: "150%" },
+          { id: 1.75, title: "175%" },
+          { id: 2.0, title: "200%" },
+      ],
+      action: "client.setting.interface.appearance.scale", paletteTitle: "Interface Scale" },
     { key: "colorScheme", page: "interface", section: "Appearance", control: "segmented",
       title: "Color scheme", desc: "Follow the system or Omarchy appearance, or lock Light or Dark mode.",
       choices: [{ id: "auto", title: "Auto" }, { id: "light", title: "Light" }, { id: "dark", title: "Dark" }],
@@ -70,14 +84,22 @@ var rows = [
       title: "Customize panes", desc: "Padding, active pane highlight, fading, splits, and floating windows." },
 
     { key: "sidebarTextSize", page: "interface", section: "Window", control: "menu",
-      title: "Sidebar text size", desc: "Set the size of session and tab titles in the sidebar.",
-      choices: [{ id: 0, title: "System" }, { id: 11, title: "Small" }, { id: 13, title: "Medium" }, { id: 15, title: "Large" }],
+      title: "Sidebar text size", desc: "Set the size of session, tab, and activity text in the sidebar.",
+      choices: [
+          { id: 0, title: "System (13 px)" },
+          { id: 11, title: "Small (11 px)" },
+          { id: 13, title: "Medium (13 px)" },
+          { id: 15, title: "Large (15 px)" },
+          { id: 17, title: "Larger (17 px)" },
+          { id: 19, title: "Extra Large (19 px)" },
+          { id: 22, title: "Huge (22 px)" },
+      ],
       showIf: function (p) { return p.toolbarLayout === "left" || p.toolbarLayout === "right"; },
       action: "client.setting.interface.window.sidebar_text_size", paletteTitle: "Sidebar Text Size" },
     { key: "sidebarVisible", page: "interface", section: "Window", control: "switch",
       title: "Show sidebar", desc: "Show the sidebar in the Left and Right toolbar layouts.",
       showIf: function (p) { return p.toolbarLayout === "left" || p.toolbarLayout === "right"; } },
-    { key: "sidebarWidth", page: "interface", section: "Window", control: "slider", min: 200, max: 360, step: 4,
+    { key: "sidebarWidth", page: "interface", section: "Window", control: "slider", min: 200, max: 480, step: 4,
       unit: "px", title: "Sidebar width", desc: "How wide the sidebar is in the Left and Right toolbar layouts.",
       showIf: function (p) { return p.toolbarLayout === "left" || p.toolbarLayout === "right"; } },
     { key: "showsNavigationButtons", page: "interface", section: "Window", control: "switch",
@@ -296,8 +318,11 @@ function label(key, value) {
     if (!r) return "";
     if (r.control === "switch") return value ? "On" : "Off";
     if (r.choices) {
-        for (var i = 0; i < r.choices.length; i++)
-            if (r.choices[i].id === value) return r.choices[i].title;
+        for (var i = 0; i < r.choices.length; i++) {
+            var cid = r.choices[i].id;
+            if (cid === value || (typeof cid === "number" && typeof value === "number" && Math.abs(cid - value) < 0.001))
+                return r.choices[i].title;
+        }
     }
     return "";
 }

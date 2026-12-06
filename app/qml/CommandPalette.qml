@@ -130,8 +130,8 @@ Item {
             for (const c of choicePage.choices) {
                 const m = Actions.match(q, c.title);
                 if (!m) continue;
-                push({ kind: "choice", choice: c.id, title: c.title, html: Actions.highlight(c.title, m.indices, tint),
-                       check: c.id === value });
+                push({ kind: "choice", choice: String(c.id), title: c.title, html: Actions.highlight(c.title, m.indices, tint),
+                       check: c.id === value || (typeof c.id === "number" && typeof value === "number" && Math.abs(c.id - value) < 0.001) });
             }
         } else if (page === "hosts") {
             for (const h of Remote.hosts) {
@@ -219,10 +219,12 @@ Item {
             Nav.run("session.new", { label: row.title });
             hide();
             return;
-        case "choice":
-            Prefs[choicePage.setting] = row.choice;
+        case "choice": {
+            const matched = choicePage.choices.find(c => String(c.id) === row.choice);
+            Prefs[choicePage.setting] = matched ? matched.id : row.choice;
             hide();
             return;
+        }
         case "host":
             Remote.openHost(Remote.host(row.choice), sessions);
             hide();

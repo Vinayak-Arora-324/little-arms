@@ -10,7 +10,8 @@ Rectangle {
 
     readonly property string currentTitle: {
         for (const c of choices)
-            if (c.id === value) return c.title;
+            if (c.id === value || (typeof c.id === "number" && typeof value === "number" && Math.abs(c.id - value) < 0.001))
+                return c.title;
         return String(value === undefined || value === null ? "" : value);
     }
 
@@ -49,7 +50,7 @@ Rectangle {
         onClicked: {
             menu.items = control.choices.map(c => ({
                 title: c.title,
-                icon: c.id === control.value ? "check" : "",
+                icon: (c.id === control.value || (typeof c.id === "number" && typeof control.value === "number" && Math.abs(c.id - control.value) < 0.001)) ? "check" : "",
                 run: () => control.picked(c.id)
             }));
             menu.menuWidth = Math.max(control.width, 180);

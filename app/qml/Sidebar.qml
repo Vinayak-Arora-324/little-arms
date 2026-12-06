@@ -12,6 +12,13 @@ Item {
     property var blocks: ({})
     property string currentSessionId: ""
     property bool onRight: false
+    readonly property int textSize: Prefs.sidebarTextSize > 0 ? Prefs.sidebarTextSize : 13
+    readonly property int headerTextSize: Math.max(10, textSize - 1)
+    readonly property int scaleDelta: Math.max(0, textSize - 13)
+    readonly property int tabRowHeight: 30 + Math.round(scaleDelta * 1.8)
+    readonly property int headerRowHeight: 26 + Math.round(scaleDelta * 1.6)
+    readonly property int hostRowHeight: 28 + Math.round(scaleDelta * 1.6)
+    readonly property int tabIconSize: 19 + Math.round(scaleDelta * 0.8)
     signal paletteRequested(string page, string sessionId)
     signal newSessionRequested()
     signal settingsRequested(string page)
@@ -123,7 +130,7 @@ Item {
         property var host: null
         property Item owner: null      // the sidebar; inline components can't see its id
         width: parent ? parent.width : 0
-        height: 28
+        height: owner ? owner.hostRowHeight : 28
         readonly property bool online: !!host && (host.local || host.state === "online")
         HoverHandler { id: hhHover }
         Icon {
@@ -132,7 +139,7 @@ Item {
             anchors.leftMargin: 18
             anchors.verticalCenter: parent.verticalCenter
             name: hh.host && hh.host.local ? "laptop" : "server"
-            size: 14
+            size: hh.owner ? (14 + Math.round(hh.owner.scaleDelta * 0.5)) : 14
             color: hh.online ? Style.t.text : Style.t.textTertiary
         }
         Text {
@@ -148,7 +155,7 @@ Item {
             elide: Text.ElideRight
             color: hh.online ? Style.t.text : Style.t.textSecondary
             font.family: Style.uiFont
-            font.pixelSize: 12
+            font.pixelSize: hh.owner ? hh.owner.headerTextSize : 12
             font.weight: Font.DemiBold
             renderType: Text.NativeRendering
         }
@@ -260,10 +267,10 @@ Item {
         anchors.top: top.bottom
         anchors.leftMargin: 10
         anchors.rightMargin: 10
-        height: visible ? 28 : 0
-        radius: Style.capsule(28)
+        height: visible ? (28 + Math.round(sidebar.scaleDelta * 1.5)) : 0
+        radius: Style.capsule(height)
         color: Style.t.field
-        Icon { id: filterIcon; name: "search"; size: 13; color: Style.t.textSecondary
+        Icon { id: filterIcon; name: "search"; size: 13 + Math.round(sidebar.scaleDelta * 0.5); color: Style.t.textSecondary
                anchors.left: parent.left; anchors.leftMargin: 10; anchors.verticalCenter: parent.verticalCenter }
         TextInput {
             id: filterInput
@@ -274,7 +281,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             color: Style.t.text
             font.family: Style.uiFont
-            font.pixelSize: 13
+            font.pixelSize: sidebar.textSize
             clip: true
             onTextChanged: sidebar.filter = text
             Keys.onEscapePressed: sidebar.closeFilter()
@@ -320,6 +327,7 @@ Item {
             visible: sidebar.showingActivity
             x: 8
             width: list.width - 16
+            textSize: sidebar.textSize
             sessions: sidebar.sessions
             blocks: sidebar.blocks
             isUnread: sidebar.isUnread
@@ -354,7 +362,7 @@ Item {
                     Item {
                         id: header
                         width: parent.width
-                        height: 26
+                        height: sidebar.headerRowHeight
                         HoverHandler { id: headerHover }
                         Text {
                             anchors.left: parent.left
@@ -366,7 +374,7 @@ Item {
                             elide: Text.ElideRight
                             color: Style.t.textSecondary
                             font.family: Style.uiFont
-                            font.pixelSize: 12
+                            font.pixelSize: sidebar.headerTextSize
                             font.weight: Font.DemiBold
                             renderType: Text.NativeRendering
                         }
@@ -449,8 +457,8 @@ Item {
                             visible: !sidebar.filter || title.toLowerCase().indexOf(sidebar.filter.toLowerCase()) >= 0
                             x: 9
                             width: group.width - 20
-                            height: visible ? 30 : 0
-                            radius: Style.capsule(30)
+                            height: visible ? sidebar.tabRowHeight : 0
+                            radius: Style.capsule(height)
                             readonly property var status: Activity.tabStatus(modelData, sidebar.blocks)
                             readonly property bool dropHover: {
                                 const p = mapFromItem(sidebar, sidebar.dragPoint.x, sidebar.dragPoint.y);
@@ -484,7 +492,7 @@ Item {
                                 anchors.leftMargin: visible ? 11 : 0
                                 anchors.verticalCenter: parent.verticalCenter
                                 glyphs: Programs.tabGlyphs(row.modelData, sidebar.blocks).slice(0, Math.max(0, Prefs.tabIconCount))
-                                size: visible ? 19 : 0
+                                size: visible ? sidebar.tabIconSize : 0
                                 tiled: Prefs.tabIconColorMode === "always" || (Prefs.tabIconColorMode === "active_tab" && row.selected)
                             }
                             StatusDot {
@@ -507,7 +515,7 @@ Item {
                                 elide: Text.ElideRight
                                 color: Style.t.text
                                 font.family: Style.uiFont
-                                font.pixelSize: Prefs.sidebarTextSize > 0 ? Prefs.sidebarTextSize : 13
+                                font.pixelSize: sidebar.textSize
                                 renderType: Text.NativeRendering
                             }
                             MouseArea {
@@ -537,9 +545,9 @@ Item {
                                 anchors.right: parent.right
                                 anchors.rightMargin: 5
                                 anchors.verticalCenter: parent.verticalCenter
-                                implicitWidth: 20
-                                implicitHeight: 20
-                                iconSize: 12
+                                implicitWidth: 20 + Math.round(sidebar.scaleDelta * 0.6)
+                                implicitHeight: implicitWidth
+                                iconSize: 12 + Math.round(sidebar.scaleDelta * 0.4)
                                 icon: "x"
                                 visible: rowHover.hovered || row.selected
                                 opacity: rowHover.hovered ? 1 : 0

@@ -34,6 +34,53 @@ fn split_cli_args(args: impl IntoIterator<Item = OsString>) -> Result<(Vec<OsStr
     Ok((qt_args, None))
 }
 
+/// Read a saved `uiScale` preference from `<config>/little-arms/settings.ini`
+/// before `QGuiApplication` is created so Qt's HiDPI scaling applies to the
+/// entire interface (chrome, menus, dialogs, icons, and fonts).
+fn parse_ui_scale_ini(contents: &str) -> Option<f64> {
+    let mut in_general = true;
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_general = line.eq_ignore_ascii_case("[General]");
+            continue;
+        }
+        if !in_general {
+            continue;
+        }
+        if let Some((key, val)) = line.split_once('=')
+            && key.trim() == "uiScale"
+        {
+            let cleaned = val.trim().trim_matches('"');
+            if let Ok(scale) = cleaned.parse::<f64>()
+                && scale.is_finite()
+                && scale > 0.0
+            {
+                return Some(scale.clamp(0.75, 2.5));
+            }
+        }
+    }
+    None
+}
+
+fn format_scale_factor(scale: f64) -> String {
+    let s = format!("{scale:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn read_saved_ui_scale() -> Option<f64> {
+    let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+    let path = config_dir.join("little-arms").join("settings.ini");
+    let contents = std::fs::read_to_string(path).ok()?;
+    parse_ui_scale_ini(&contents)
+}
+
 fn main() {
     let (qt_args, exec_cmd) = match split_cli_args(std::env::args_os()) {
         Ok(parsed) => parsed,
@@ -50,6 +97,12 @@ fn main() {
         // QML errors belong on stderr, not only in the journal.
         if std::env::var_os("QT_FORCE_STDERR_LOGGING").is_none() {
             std::env::set_var("QT_FORCE_STDERR_LOGGING", "1");
+        }
+        if std::env::var_os("QT_SCALE_FACTOR").is_none()
+            && let Some(scale) = read_saved_ui_scale()
+            && (scale - 1.0).abs() > 0.001
+        {
+            std::env::set_var("QT_SCALE_FACTOR", format_scale_factor(scale));
         }
     }
 
@@ -94,7 +147,20 @@ mod tests {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
 
-    use super::split_cli_args;
+    use super::{format_scale_factor, parse_ui_scale_ini, split_cli_args};
+
+    #[test]
+    fn parses_ui_scale_from_general_section() {
+        let ini = "[General]\ncolorScheme=auto\nuiScale=1.25\n[Other]\nuiScale=2.0\n";
+        assert_eq!(parse_ui_scale_ini(ini), Some(1.25));
+        assert_eq!(parse_ui_scale_ini("[Other]\nuiScale=1.5\n"), None);
+        assert_eq!(parse_ui_scale_ini("[General]\nuiScale=10\n"), Some(2.5));
+        assert_eq!(parse_ui_scale_ini("[General]\nuiScale=0.2\n"), Some(0.75));
+        assert_eq!(parse_ui_scale_ini("[General]\nuiScale=bogus\n"), None);
+        assert_eq!(format_scale_factor(1.25), "1.25");
+        assert_eq!(format_scale_factor(1.5), "1.5");
+        assert_eq!(format_scale_factor(2.0), "2");
+    }
 
     #[test]
     fn splits_qt_and_exec_args_around_dash_e() {
