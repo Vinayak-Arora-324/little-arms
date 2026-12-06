@@ -19,6 +19,19 @@ A native Linux desktop client for [Rex](https://www.superlogical.com/rex/docs/),
 
 Little Arms is a client only and requires a Rex server (either installed locally or reachable on a remote host). The Rex server is not distributed in public package repositories — follow the [Rex installation guide](https://www.superlogical.com/rex/docs/installation) (account sign-in required) to install it.
 
+### Installing this fork (Arch / Omarchy)
+
+To install this fork instead of the upstream `little-arms` package, clone the repo and run `./install.sh`. It builds and installs a `little-arms-git` package (replacing `little-arms` so `pacman` upgrades won't overwrite your fork) and automatically downloads Zig for `libghostty-vt`.
+
+Requires Rust 1.90+ (`cargo`) and the Qt 6.9+ packages (`qt6-base`, `qt6-declarative`, `qt6-wayland`, `qt6-svg`, `qt6-shadertools`, `pkgconf`):
+
+```sh
+sudo pacman -S --needed cargo qt6-base qt6-declarative qt6-wayland qt6-svg qt6-shadertools pkgconf
+git clone https://github.com/Vinayak-Arora-324/little-arms.git
+cd little-arms
+./install.sh
+```
+
 ### Omarchy
 
 Install `little-arms` from the Omarchy package repository:
