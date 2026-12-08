@@ -822,17 +822,89 @@ fn window_of(view: &Value, window_id: &str) -> Option<Value> {
     view["windows"].as_array()?.iter().find(|w| w["window_id"] == window_id).cloned()
 }
 
+/// The shell's OSC 7 directory from block info (a path, or a file:// URL).
+fn osc7_pwd(info: &Value) -> Option<String> {
+    info["pwd"]
+        .as_str()
+        .map(|p| match p.strip_prefix("file://") {
+            // file://host/path: the path starts at the first slash after the host.
+            Some(rest) => percent_decode(rest.find('/').map_or("", |i| &rest[i..])),
+            None => p.to_string(),
+        })
+        .filter(|p| p.starts_with('/'))
+}
+
+fn usable_cwd(local: bool, dir: &str) -> bool {
+    dir.starts_with('/') && (!local || std::path::Path::new(dir).is_dir())
+}
+
+/// Walk up from `dir` to find the nearest enclosing git repository root
+/// (a directory containing `.git`, whether a directory or a worktree/submodule
+/// `.git` file).
+fn git_root(dir: &str) -> Option<String> {
+    let mut cur = std::path::Path::new(dir);
+    loop {
+        if cur.join(".git").exists() {
+            return cur.to_str().map(str::to_string);
+        }
+        cur = cur.parent()?;
+    }
+}
+
 /// A terminal block's working directory from its info: the shell's OSC 7
 /// directory (a path, or a file:// URL naming one), else the foreground
-/// program's.
+/// program's. On a local host, paths that don't exist locally (e.g. a deleted
+/// folder or a remote SSH OSC 7 path) are skipped.
+fn working_dir_for(info: &Value, local: bool) -> Option<String> {
+    osc7_pwd(info)
+        .filter(|d| usable_cwd(local, d))
+        .or_else(|| info["cwd"].as_str().filter(|d| usable_cwd(local, d)).map(str::to_string))
+}
+
+#[cfg(test)]
 fn working_dir(info: &Value) -> Option<String> {
-    let pwd = info["pwd"].as_str().map(|p| match p.strip_prefix("file://") {
-        // file://host/path: the path starts at the first slash after the host.
-        Some(rest) => percent_decode(rest.find('/').map_or("", |i| &rest[i..])),
-        None => p.to_string(),
-    });
-    pwd.filter(|p| p.starts_with('/'))
-        .or_else(|| info["cwd"].as_str().filter(|c| c.starts_with('/')).map(str::to_string))
+    working_dir_for(info, false)
+}
+
+/// Terminal block IDs in a session's view to check for a working directory,
+/// ordered from most to least relevant: the focused pane first, then the rest
+/// of the active tab, then the other tabs (each tab's focused pane first).
+fn session_cwd_candidates(view: &Value, active_window: Option<&str>, focused: Option<&str>) -> Vec<String> {
+    let terminal_ids: HashSet<String> = State::terminal_blocks(view).into_iter().collect();
+    let mut out = Vec::new();
+    let mut push_unique = |id: &str| {
+        if !id.is_empty() && terminal_ids.contains(id) && !out.iter().any(|existing| existing == id) {
+            out.push(id.to_string());
+        }
+    };
+    if let Some(b) = focused {
+        push_unique(b);
+    }
+    let windows = view["windows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let active_id = active_window.or_else(|| view["active_window_id"].as_str());
+    let mut push_window = |w: &Value| {
+        if let Some(fb) = w["focused_block_id"].as_str() {
+            push_unique(fb);
+        }
+        for layer in w["layers"].as_array().into_iter().flatten() {
+            for block in layer["blocks"].as_array().into_iter().flatten() {
+                if block["creator_name"] == TERMINAL
+                    && let Some(id) = block["block_id"].as_str()
+                {
+                    push_unique(id);
+                }
+            }
+        }
+    };
+    if let Some(active) = active_id.and_then(|id| windows.iter().find(|w| w["window_id"] == id)) {
+        push_window(active);
+    }
+    for w in windows {
+        if active_id != w["window_id"].as_str() {
+            push_window(w);
+        }
+    }
+    out
 }
 
 /// `%XX` escapes decoded, as in a file:// URL's path. Anything that isn't a
@@ -1731,13 +1803,68 @@ impl State {
         self.control.send("client.reply", reply);
     }
 
+    async fn resolve_block_cwd(&mut self, session: &str, block: &str, probe_live: bool) -> Option<String> {
+        if let Some(dir) = self.blocks.get(block).and_then(osc7_pwd).filter(|d| usable_cwd(self.local, d)) {
+            return Some(dir);
+        }
+        if probe_live && !self.control.is_closed() {
+            let args = json!({"session_id": session, "block_id": block, "args": {}});
+            let (pwd_res, proc_res) = tokio::join!(
+                self.control.call("com.superlogical.terminal.pwd", args.clone()),
+                self.control.call("com.superlogical.terminal.process", args),
+            );
+            let mut updated = false;
+            let entry =
+                self.blocks.entry(block.to_string()).or_insert_with(|| json!({"title": "", "program": ""}));
+            if let Ok(p) = pwd_res {
+                entry["pwd"] = p["pwd"].clone();
+                updated = true;
+            }
+            if let Ok(p) = proc_res {
+                entry["program"] = p["foreground"]["name"].clone();
+                entry["cwd"] = p["foreground"]["cwd"].clone();
+                updated = true;
+            }
+            if updated {
+                self.publish_blocks();
+            }
+        }
+        self.blocks.get(block).and_then(|info| working_dir_for(info, self.local))
+    }
+
+    async fn session_working_dir(
+        &mut self,
+        session: &str,
+        active_window: Option<&str>,
+        focused: Option<&str>,
+    ) -> Option<String> {
+        let candidates = self
+            .views
+            .get(session)
+            .map(|v| session_cwd_candidates(v, active_window, focused))
+            .unwrap_or_default();
+        let mut live_probes = 0usize;
+        for block in candidates {
+            let has_usable_osc7 =
+                self.blocks.get(&block).and_then(osc7_pwd).is_some_and(|d| usable_cwd(self.local, &d));
+            let probe = !has_usable_osc7 && live_probes < 4;
+            if probe {
+                live_probes += 1;
+            }
+            if let Some(dir) = self.resolve_block_cwd(session, &block, probe).await {
+                return Some(dir);
+            }
+        }
+        None
+    }
+
     async fn action(&mut self, name: &str, args: Value) -> rex_client::Result<()> {
         // Menus name their own session, window or pane; keys and the palette
         // act on what's focused in the session being shown.
         // Arguments given with the wrong type are refused rather than
         // ignored, so a bad request can't fall back to acting on whatever is
         // focused.
-        for key in ["session_id", "block_id", "window_id"] {
+        for key in ["session_id", "block_id", "window_id", "cwd"] {
             if args.get(key).is_some_and(|v| !v.is_string()) {
                 return Err(rex_client::Error::Protocol(format!("{key} must be a string")));
             }
@@ -1782,7 +1909,9 @@ impl State {
         // Directional moves are relative to Rex's own focus already.
         if !args["window_id"].is_string()
             && !args["block_id"].is_string()
-            && ((name.starts_with("pane.") && !name.starts_with("pane.focus")) || name == "client.close")
+            && ((name.starts_with("pane.") && !name.starts_with("pane.focus"))
+                || name == "client.close"
+                || (name == "client.tab.new" && !args["cwd"].is_string()))
         {
             self.fresh_view(&s).await;
         }
@@ -1831,7 +1960,7 @@ impl State {
         let new_block = shell_block(self.local, None);
         // A split starts where the pane it splits is: the directory its
         // shell last reported (OSC 7), else its foreground program's.
-        let split_cwd = focused.as_deref().and_then(|b| self.blocks.get(b)).and_then(working_dir);
+        let split_cwd = focused.as_deref().and_then(|b| self.blocks.get(b)).and_then(|i| working_dir_for(i, self.local));
         let split_block = shell_block(self.local, split_cwd);
         let split = |direction: &str, side: &str| {
             json!({"session_id": s, "anchor_id": focused, "direction": direction, "side": side,
@@ -1891,7 +2020,21 @@ impl State {
             }
         }
         match name.as_str() {
-            "client.tab.new" => send("session.new_window", json!({"session_id": s, "layout": new_block, "focus": true})),
+            "client.tab.new" => {
+                // Start at the git root of the session's active pane's working
+                // directory when inside a git repo, otherwise in that directory
+                // itself (falling back to other panes in the session if needed),
+                // unless an explicit cwd was requested.
+                let cwd = match args["cwd"].as_str().filter(|c| !c.is_empty()) {
+                    Some(dir) => Some(dir.to_string()),
+                    None => self
+                        .session_working_dir(&s, active_window.as_deref(), focused.as_deref())
+                        .await
+                        .map(|dir| if self.local { git_root(&dir).unwrap_or(dir) } else { dir }),
+                };
+                let tab_block = shell_block(self.local, cwd);
+                send("session.new_window", json!({"session_id": s, "layout": tab_block, "focus": true}));
+            }
             "pane.split.right" => send("session.new_split", split("horizontal", "after")),
             "pane.split.auto" => {
                 let dir = if auto_across { "horizontal" } else { "vertical" };
@@ -2317,6 +2460,69 @@ mod tests {
         assert_eq!(working_dir(&json!({"title": ""})), None);
         assert_eq!(percent_decode("a%2"), "a%2");
         assert_eq!(percent_decode("%zz%41"), "%zzA");
+        // On a local host, a missing OSC 7 directory falls back to an existing cwd.
+        let existing = std::env::temp_dir().to_string_lossy().into_owned();
+        assert_eq!(
+            working_dir_for(&json!({"pwd": "/definitely/does/not/exist/little-arms", "cwd": existing}), true),
+            Some(existing),
+        );
+    }
+
+    #[test]
+    fn orders_session_cwd_candidates_from_active_pane_outward() {
+        let view = json!({
+            "active_window_id": "w2",
+            "windows": [
+                {
+                    "window_id": "w1",
+                    "focused_block_id": "b2",
+                    "layers": [{
+                        "blocks": [
+                            {"block_id": "b1", "creator_name": TERMINAL},
+                            {"block_id": "b2", "creator_name": TERMINAL},
+                            {"block_id": "other", "creator_name": "com.superlogical.onboarding"}
+                        ]
+                    }]
+                },
+                {
+                    "window_id": "w2",
+                    "focused_block_id": "b4",
+                    "layers": [{
+                        "blocks": [
+                            {"block_id": "b3", "creator_name": TERMINAL},
+                            {"block_id": "b4", "creator_name": TERMINAL}
+                        ]
+                    }]
+                }
+            ]
+        });
+        assert_eq!(session_cwd_candidates(&view, None, Some("b4")), vec!["b4", "b3", "b2", "b1"]);
+        assert_eq!(session_cwd_candidates(&view, Some("w1"), Some("b1")), vec!["b1", "b2", "b4", "b3"]);
+        assert_eq!(session_cwd_candidates(&view, None, Some("other")), vec!["b4", "b3", "b2", "b1"]);
+        assert_eq!(session_cwd_candidates(&Value::Null, None, None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn finds_nearest_git_root_for_repos_and_worktrees() {
+        let base = std::env::temp_dir().join(format!("little-arms-git-root-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let nested = repo.join("packages/web");
+        let worktree = base.join("wt");
+        let wt_nested = worktree.join("src");
+        let plain = base.join("plain/notes");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&wt_nested).unwrap();
+        std::fs::write(worktree.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+
+        assert_eq!(git_root(nested.to_str().unwrap()), Some(repo.to_str().unwrap().to_string()));
+        assert_eq!(git_root(repo.to_str().unwrap()), Some(repo.to_str().unwrap().to_string()));
+        assert_eq!(git_root(wt_nested.to_str().unwrap()), Some(worktree.to_str().unwrap().to_string()));
+        assert_eq!(git_root(plain.to_str().unwrap()), None);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
