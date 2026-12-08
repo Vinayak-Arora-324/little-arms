@@ -11,14 +11,17 @@
 mod forward;
 mod hub;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use rex_client::{Control, Endpoint, Event};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
@@ -774,6 +777,8 @@ struct State {
     /// clipboard: each the block and its clipboard_written payload.
     clipboard: Vec<(String, Value)>,
     endpoint: Endpoint,
+    /// Host key ("local" or a remote host id) used to scope persisted session folders.
+    host_key: String,
     /// The local server, which makes a first session when it has none.
     local: bool,
     dirty: Dirty,
@@ -836,6 +841,123 @@ fn osc7_pwd(info: &Value) -> Option<String> {
 
 fn usable_cwd(local: bool, dir: &str) -> bool {
     dir.starts_with('/') && (!local || std::path::Path::new(dir).is_dir())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct StoredSessionCwd {
+    cwd: String,
+    #[serde(default)]
+    host: String,
+}
+
+#[derive(Serialize)]
+struct SessionCwdsFileRef<'a> {
+    version: u32,
+    sessions: &'a BTreeMap<String, StoredSessionCwd>,
+}
+
+#[derive(Deserialize)]
+struct SessionCwdsFileOwned {
+    #[serde(default)]
+    sessions: BTreeMap<String, StoredSessionCwd>,
+}
+
+/// Persisted last-known working directory per session (`session_id -> cwd`),
+/// stored under `$XDG_STATE_HOME/little-arms/session-cwds.json` so empty
+/// sessions remember their folder across app restarts and system reboots.
+struct SessionCwdStore {
+    path: Option<PathBuf>,
+    entries: BTreeMap<String, StoredSessionCwd>,
+}
+
+fn session_cwds_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("state"))
+        })?;
+    Some(base.join("little-arms").join("session-cwds.json"))
+}
+
+impl SessionCwdStore {
+    fn load(path: Option<PathBuf>) -> Self {
+        let entries = path
+            .as_deref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|bytes| serde_json::from_slice::<SessionCwdsFileOwned>(&bytes).ok())
+            .map(|file| file.sessions)
+            .unwrap_or_default();
+        Self { path, entries }
+    }
+
+    fn get(&self, session_id: &str) -> Option<String> {
+        self.entries.get(session_id).map(|e| e.cwd.clone())
+    }
+
+    fn set(&mut self, host: &str, session_id: &str, cwd: String) {
+        if session_id.is_empty() || !cwd.starts_with('/') {
+            return;
+        }
+        let next = StoredSessionCwd { cwd, host: host.to_string() };
+        if self.entries.get(session_id) == Some(&next) {
+            return;
+        }
+        self.entries.insert(session_id.to_string(), next);
+        self.save();
+    }
+
+    fn remove(&mut self, session_id: &str) {
+        if self.entries.remove(session_id).is_some() {
+            self.save();
+        }
+    }
+
+    /// Drop entries belonging to `host` whose sessions no longer exist there.
+    /// Entries for other (possibly offline) hosts are left untouched.
+    fn prune_host(&mut self, host: &str, live: &HashSet<&str>) {
+        let before = self.entries.len();
+        self.entries.retain(|sid, entry| entry.host != host || live.contains(sid.as_str()));
+        if self.entries.len() != before {
+            self.save();
+        }
+    }
+
+    fn save(&self) {
+        let Some(path) = self.path.as_deref() else { return };
+        save_session_cwds(path, &self.entries);
+    }
+}
+
+fn save_session_cwds(path: &Path, entries: &BTreeMap<String, StoredSessionCwd>) {
+    let Some(parent) = path.parent() else { return };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let payload = SessionCwdsFileRef { version: 1, sessions: entries };
+    let Ok(bytes) = serde_json::to_vec_pretty(&payload) else { return };
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".session-cwds.{}.{n}.tmp", std::process::id()));
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+static SESSION_CWDS: OnceLock<Mutex<SessionCwdStore>> = OnceLock::new();
+
+fn session_cwd_store() -> &'static Mutex<SessionCwdStore> {
+    SESSION_CWDS.get_or_init(|| Mutex::new(SessionCwdStore::load(session_cwds_path())))
 }
 
 /// Walk up from `dir` to find the nearest enclosing git repository root
@@ -1319,6 +1441,7 @@ impl State {
             }
             self.blocks.insert(block, info);
         }
+        self.record_session_cwd(session);
     }
 
     /// Open streams for the shown session's terminals and publish everything.
@@ -1451,6 +1574,7 @@ impl State {
                     .to_string();
                 self.views.remove(&id);
                 self.attached.remove(&id);
+                session_cwd_store().lock().unwrap().remove(&id);
                 self.prune();
                 self.refresh_order().await;
                 if id == self.current {
@@ -1482,7 +1606,7 @@ impl State {
                         }
                     }
                     "session_label_changed" => self.refresh_order().await,
-                    "block_event" => self.handle_block_event(&inner["payload"]),
+                    "block_event" => self.handle_block_event(&session, &inner["payload"]),
                     _ => {}
                 }
             }
@@ -1490,7 +1614,7 @@ impl State {
         }
     }
 
-    fn handle_block_event(&mut self, payload: &Value) {
+    fn handle_block_event(&mut self, session: &str, payload: &Value) {
         let Some(block) = payload["block_id"].as_str() else { return };
         let name = payload["name"].as_str().unwrap_or_default();
         let name = name.rsplit('.').next().unwrap_or(name);
@@ -1526,6 +1650,9 @@ impl State {
                 }
             }
             _ => return,
+        }
+        if matches!(name, "pwd_changed" | "process_changed") {
+            self.record_session_cwd(session);
         }
         self.publish_blocks();
     }
@@ -1832,7 +1959,23 @@ impl State {
         self.blocks.get(block).and_then(|info| working_dir_for(info, self.local))
     }
 
-    async fn session_working_dir(
+    fn normalize_session_cwd(&self, dir: String) -> String {
+        if self.local { git_root(&dir).unwrap_or(dir) } else { dir }
+    }
+
+    fn record_session_cwd(&self, session: &str) {
+        let Some(view) = self.views.get(session) else { return };
+        let candidates = session_cwd_candidates(view, None, self.focused_block_in(session).as_deref());
+        for block in candidates {
+            if let Some(dir) = self.blocks.get(&block).and_then(|i| working_dir_for(i, self.local)) {
+                let dir = self.normalize_session_cwd(dir);
+                session_cwd_store().lock().unwrap().set(&self.host_key, session, dir);
+                return;
+            }
+        }
+    }
+
+    async fn live_session_working_dir(
         &mut self,
         session: &str,
         active_window: Option<&str>,
@@ -1856,6 +1999,24 @@ impl State {
             }
         }
         None
+    }
+
+    async fn session_working_dir(
+        &mut self,
+        session: &str,
+        active_window: Option<&str>,
+        focused: Option<&str>,
+    ) -> Option<String> {
+        if let Some(dir) = self.live_session_working_dir(session, active_window, focused).await {
+            let dir = self.normalize_session_cwd(dir);
+            session_cwd_store().lock().unwrap().set(&self.host_key, session, dir.clone());
+            return Some(dir);
+        }
+        let saved = session_cwd_store().lock().unwrap().get(session)?;
+        if !usable_cwd(self.local, &saved) {
+            return None;
+        }
+        Some(self.normalize_session_cwd(saved))
     }
 
     async fn action(&mut self, name: &str, args: Value) -> rex_client::Result<()> {
@@ -2019,18 +2180,24 @@ impl State {
                 )));
             }
         }
+        // Capture the session's current directory before closing a tab or pane
+        // so that if this closes the last tab (even in a shell without OSC 7),
+        // opening a new tab in this session later returns to the same folder.
+        if matches!(name.as_str(), "client.tab.close" | "client.tab.close_others" | "pane.close" | "client.close")
+            && let Some(dir) = self.live_session_working_dir(&s, active_window.as_deref(), focused.as_deref()).await
+        {
+            let dir = self.normalize_session_cwd(dir);
+            session_cwd_store().lock().unwrap().set(&self.host_key, &s, dir);
+        }
         match name.as_str() {
             "client.tab.new" => {
                 // Start at the git root of the session's active pane's working
                 // directory when inside a git repo, otherwise in that directory
-                // itself (falling back to other panes in the session if needed),
-                // unless an explicit cwd was requested.
+                // itself (falling back to other panes, or the persisted folder
+                // if all tabs were closed), unless an explicit cwd was requested.
                 let cwd = match args["cwd"].as_str().filter(|c| !c.is_empty()) {
                     Some(dir) => Some(dir.to_string()),
-                    None => self
-                        .session_working_dir(&s, active_window.as_deref(), focused.as_deref())
-                        .await
-                        .map(|dir| if self.local { git_root(&dir).unwrap_or(dir) } else { dir }),
+                    None => self.session_working_dir(&s, active_window.as_deref(), focused.as_deref()).await,
                 };
                 let tab_block = shell_block(self.local, cwd);
                 send("session.new_window", json!({"session_id": s, "layout": tab_block, "focus": true}));
@@ -2521,6 +2688,45 @@ mod tests {
         assert_eq!(git_root(repo.to_str().unwrap()), Some(repo.to_str().unwrap().to_string()));
         assert_eq!(git_root(wt_nested.to_str().unwrap()), Some(worktree.to_str().unwrap().to_string()));
         assert_eq!(git_root(plain.to_str().unwrap()), None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn persists_and_prunes_session_cwds_per_host() {
+        let base = std::env::temp_dir().join(format!("little-arms-cwd-store-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let path = base.join("session-cwds.json");
+
+        let mut store = SessionCwdStore::load(Some(path.clone()));
+        store.set("local", "session:1", "/home/me/Work".into());
+        store.set("local", "session:2", "/home/me/Projects".into());
+        store.set("remote-a", "session:3", "/srv/app".into());
+        // Relative paths and empty session IDs are ignored.
+        store.set("local", "", "/home/me".into());
+        store.set("local", "session:bad", "relative/path".into());
+
+        // Reloading from disk (simulating app restart / reboot) restores all entries.
+        let mut reloaded = SessionCwdStore::load(Some(path.clone()));
+        assert_eq!(reloaded.get("session:1").as_deref(), Some("/home/me/Work"));
+        assert_eq!(reloaded.get("session:2").as_deref(), Some("/home/me/Projects"));
+        assert_eq!(reloaded.get("session:3").as_deref(), Some("/srv/app"));
+        assert_eq!(reloaded.get("session:bad"), None);
+
+        // Pruning "local" drops stale local sessions without touching offline remote hosts.
+        let live_local: HashSet<&str> = ["session:1"].into_iter().collect();
+        reloaded.prune_host("local", &live_local);
+        let after_prune = SessionCwdStore::load(Some(path.clone()));
+        assert_eq!(after_prune.get("session:1").as_deref(), Some("/home/me/Work"));
+        assert_eq!(after_prune.get("session:2"), None);
+        assert_eq!(after_prune.get("session:3").as_deref(), Some("/srv/app"));
+
+        // Explicit removal persists too.
+        let mut after_prune = after_prune;
+        after_prune.remove("session:1");
+        let after_remove = SessionCwdStore::load(Some(path));
+        assert_eq!(after_remove.get("session:1"), None);
+        assert_eq!(after_remove.get("session:3").as_deref(), Some("/srv/app"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

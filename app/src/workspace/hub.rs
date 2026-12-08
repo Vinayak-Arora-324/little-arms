@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio::task::AbortHandle;
 
 use super::forward::{Forwards, Link};
-use super::{order_from, qobject, Command, Dirty, HostInput, SharedOpened, State, SHELL};
+use super::{order_from, qobject, session_cwd_store, Command, Dirty, HostInput, SharedOpened, State, SHELL};
 
 pub(super) const LOCAL: &str = "local";
 
@@ -475,7 +475,14 @@ impl HostTask {
                     match self.state.as_mut() {
                         Some(st) => st.rebind(control.clone(), endpoint.clone(), &boot),
                         None => {
-                            let mut st = State::new(control.clone(), endpoint.clone(), self.local, self.me.clone(), self.opened.clone());
+                            let mut st = State::new(
+                                control.clone(),
+                                endpoint.clone(),
+                                self.key.clone(),
+                                self.local,
+                                self.me.clone(),
+                                self.opened.clone(),
+                            );
                             st.rebind(control.clone(), endpoint.clone(), &boot);
                             self.state = Some(st);
                         }
@@ -919,6 +926,7 @@ impl State {
     fn new(
         control: Control,
         endpoint: Endpoint,
+        host_key: String,
         local: bool,
         inbox: mpsc::UnboundedSender<HostInput>,
         opened: SharedOpened,
@@ -927,6 +935,7 @@ impl State {
             control,
             clipboard: Vec::new(),
             endpoint,
+            host_key,
             local,
             dirty: Dirty::default(),
             current: String::new(),
@@ -980,6 +989,10 @@ impl State {
             }
         }
         self.order = order_from(&boot["attach_all"]["sessions"]);
+        if boot["attach_all"]["sessions"].is_array() {
+            let live: HashSet<&str> = self.order.iter().map(|(id, _)| id.as_str()).collect();
+            session_cwd_store().lock().unwrap().prune_host(&self.host_key, &live);
+        }
         // Blocks closed while we were away.
         self.prune();
         self.dirty = Dirty { view: true, blocks: true, sessions: true };
