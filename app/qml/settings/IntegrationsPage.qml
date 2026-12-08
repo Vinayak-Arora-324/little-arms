@@ -1,5 +1,6 @@
 import QtQuick
 import LittleArms
+import "../Harnesses.js" as Harnesses
 
 // Settings > Integrations: matches Rex for Mac's Coding Agents icon strip,
 // setup toggle, per-agent detection badges, and Agent Behavior card.
@@ -28,6 +29,13 @@ Flickable {
             parts.push(what + " " + state);
         }
         return parts.join(" · ");
+    }
+    readonly property var customAgents: Harnesses.parseCustom(Prefs.customHarnesses)
+    function addCustomAgent() {
+        const entry = Harnesses.entryFromInput(agentInput.text);
+        if (!entry) return;
+        Prefs.customHarnesses = Harnesses.addCustom(Prefs.customHarnesses, entry);
+        agentInput.text = "";
     }
     readonly property bool integrated: agents.some(a => installed(a))
     readonly property bool needsUpdate: agents.some(a => outdated(a))
@@ -131,6 +139,60 @@ Flickable {
                     onToggled: on => {
                         Prefs.agentsNameSessions = on;
                         if (page.integrated) Integrations.install(on);
+                    }
+                }
+            }
+        }
+
+        SettingGroup {
+            title: "New Agent Tab"
+            note: "Ctrl+Shift+A or the sparkles button opens a new tab running a coding agent. Agents installed on the tab's host are found on their own; add your own commands here, such as claude --resume, or name one with Name = command."
+
+            Repeater {
+                model: page.customAgents
+                delegate: SettingRow {
+                    required property var modelData
+                    title: modelData.title
+                    desc: modelData.title !== modelData.command ? modelData.command : ""
+                    SettingButton {
+                        text: "Remove"
+                        icon: "x"
+                        onClicked: Prefs.customHarnesses = Harnesses.removeCustom(Prefs.customHarnesses, modelData.command)
+                    }
+                }
+            }
+
+            SettingRow {
+                title: "Add an agent"
+                desc: "The command is typed into the new tab's shell, so anything you'd type at a prompt works."
+                Row {
+                    spacing: 8
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 240; height: 28; radius: Style.r(7)
+                        color: Style.t.field; border.width: 1
+                        border.color: agentInput.activeFocus ? Qt.alpha(Style.t.accent, 0.8) : Style.t.popoverBorder
+                        TextInput {
+                            id: agentInput
+                            anchors.fill: parent; anchors.leftMargin: 9; anchors.rightMargin: 9
+                            verticalAlignment: TextInput.AlignVCenter
+                            color: Style.t.text; font.family: Style.monoFont; font.pixelSize: 12; clip: true
+                            onAccepted: page.addCustomAgent()
+                            Text {
+                                visible: !agentInput.text
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "Resume = claude --resume"
+                                color: Style.t.textPlaceholder
+                                font: agentInput.font
+                            }
+                        }
+                    }
+                    SettingButton {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Add"
+                        primary: true
+                        enabled: agentInput.text.trim().length > 0
+                        onClicked: page.addCustomAgent()
                     }
                 }
             }

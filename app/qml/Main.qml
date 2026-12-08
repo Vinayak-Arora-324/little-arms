@@ -163,7 +163,7 @@ Window {
         "client.palette.toggle": true, "client.settings": true, "client.window.fullscreen.toggle": true,
         "session.switch": true, "session.new": true, "session.next": true, "session.previous": true,
         "session.refresh": true,
-        "client.tab.new": true, "client.tab.close": true, "client.tab.next": true, "client.tab.previous": true,
+        "client.tab.new": true, "client.tab.new_agent": true, "client.tab.close": true, "client.tab.next": true, "client.tab.previous": true,
         "client.tab.move.backward": true, "client.tab.move.forward": true,
         "pane.close": true, "pane.split.right": true, "pane.split.down": true, "pane.split.left": true,
         "pane.split.up": true, "pane.split.auto": true, "pane.zoom": true, "pane.balance": true,
@@ -664,6 +664,12 @@ Window {
             root.visibility = root.visibility === Window.FullScreen ? Window.Windowed : Window.FullScreen;
             return;
         case "session.switch": openSessionPicker(); return;
+        // The New Agent Tab picker, for the session named (a session's own
+        // button) or the one shown.
+        case "client.tab.new_agent":
+            sessionPicker.close(); settingsWindow.hide();
+            commandPalette.show("harness", (args && args.session_id) || "");
+            return;
         case "session.collapse":
         case "session.expand":
         case "session.collapse_others": {
@@ -1498,6 +1504,7 @@ Window {
     Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("session.previous", ["Alt+Shift+[", "Alt+{"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("session.previous") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("session.refresh", ["Ctrl+Shift+R"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("session.refresh") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.tab.new", ["Ctrl+Shift+T"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.new") }
+    Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.tab.new_agent", ["Ctrl+Shift+A"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.new_agent") }
     Shortcut { context: Qt.ApplicationShortcut; autoRepeat: false; sequences: root.sequencesFor("client.tab.close", ["Ctrl+Alt+W"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.close") }
     Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("client.tab.move.backward", ["Ctrl+Shift+PgUp"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.move.backward") }
     Shortcut { context: Qt.ApplicationShortcut; sequences: root.sequencesFor("client.tab.move.forward", ["Ctrl+Shift+PgDown"]); enabled: sequences.length > 0 && !root.shortcutsOff; onActivated: root.run("client.tab.move.forward") }

@@ -73,6 +73,9 @@ Settings {
     property string terminalTrustedSchemes: "[]"      // JSON array of schemes always allowed
     property bool prefersGeneratedTitles: true
     property string terminalStartupCommand: ""
+    // New Agent Tab picker.
+    property string customHarnesses: "[]"            // JSON array of { title, command }
+    property string lastHarness: ""                   // command last picked; "" = plain shell
 
     // General & Remote Hosts.
     property string clientLabel: ""                   // rex.client.label; empty = hostname

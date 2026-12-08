@@ -9,6 +9,7 @@
 //! reconnects them when they drop, and merges what they publish.
 
 mod forward;
+mod harness;
 mod hub;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -134,6 +135,13 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "probeHost"]
         fn probe_host(self: Pin<&mut Workspace>, id: &QString, address: &QString);
+        /// Look for coding agents (`names_json`, a JSON array of command
+        /// names) on the host holding `session_id` (the shown session when
+        /// empty), through Rex. Answers with `reply(id, ok, {host,
+        /// harnesses: [{name, path}], complete} or {error})`.
+        #[qinvokable]
+        #[cxx_name = "probeHarnesses"]
+        fn probe_harnesses(self: Pin<&mut Workspace>, id: &QString, session_id: &QString, names_json: &QString);
         /// Ctrl+click on a link in a terminal. A localhost web link in a
         /// remote host's terminal is forwarded to this computer first; the
         /// result comes back as `linkReady`.
@@ -325,6 +333,9 @@ enum Command {
     CallHost(String, String, Value),
     RequestHost(String, String, String, Value),
     ProbeHost(String, String),
+    /// Find which of these commands the host of a session has: request id,
+    /// session id (or "" for the shown one), command names.
+    ProbeHarnesses(String, String, Vec<String>),
     RetryHost(String),
     /// Open a link from a block's terminal.
     OpenLink(String, String),
@@ -464,6 +475,10 @@ impl qobject::Workspace {
     }
     pub fn probe_host(self: Pin<&mut Self>, id: &QString, address: &QString) {
         self.command(Command::ProbeHost(id.to_string(), address.to_string()));
+    }
+    pub fn probe_harnesses(self: Pin<&mut Self>, id: &QString, session_id: &QString, names_json: &QString) {
+        let names: Vec<String> = serde_json::from_str(&names_json.to_string()).unwrap_or_default();
+        self.command(Command::ProbeHarnesses(id.to_string(), session_id.to_string(), names));
     }
     pub fn retry_host(self: Pin<&mut Self>, host: &QString) {
         self.command(Command::RetryHost(host.to_string()));
@@ -616,6 +631,19 @@ pub(super) fn shell_block(local: bool, cwd: Option<String>) -> Value {
     } else {
         json!({"block": {"flavor": SHELL, "options": opts}})
     }
+}
+
+/// A new tab's shell that starts by running `command`, typed in as if by
+/// hand: the user's own login shell starts it, with their full environment,
+/// and quitting it leaves a prompt in the same pane. The startup command
+/// setting doesn't apply; the tab was asked to run this instead.
+pub(super) fn command_block(cwd: Option<String>, command: &str) -> Value {
+    let mut opts = serde_json::Map::new();
+    if let Some(dir) = cwd {
+        opts.insert("cwd".into(), json!(dir));
+    }
+    opts.insert("initial_input".into(), json!(format!("{}\r", command.trim())));
+    json!({"block": {"flavor": SHELL, "options": opts}})
 }
 
 fn first_leaf_id(node: &Value) -> Option<String> {
@@ -1781,6 +1809,7 @@ impl State {
             | Command::CallHost(..)
             | Command::RequestHost(..)
             | Command::ProbeHost(..)
+            | Command::ProbeHarnesses(..)
             | Command::RetryHost(..)
             | Command::OpenLink(..)
             | Command::Flush(..)
@@ -2199,7 +2228,12 @@ impl State {
                     Some(dir) => Some(dir.to_string()),
                     None => self.session_working_dir(&s, active_window.as_deref(), focused.as_deref()).await,
                 };
-                let tab_block = shell_block(self.local, cwd);
+                // A tab for a coding agent (the New Agent Tab picker) starts
+                // by running it.
+                let tab_block = match args["command"].as_str().map(str::trim).filter(|c| !c.is_empty()) {
+                    Some(command) => command_block(cwd, command),
+                    None => shell_block(self.local, cwd),
+                };
                 send("session.new_window", json!({"session_id": s, "layout": tab_block, "focus": true}));
             }
             "pane.split.right" => send("session.new_split", split("horizontal", "after")),

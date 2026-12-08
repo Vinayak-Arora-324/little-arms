@@ -340,6 +340,7 @@ Item {
             }
         }
         IconButton { icon: "command"; onClicked: bar.paletteRequested("") }
+        IconButton { icon: "sparkles"; onClicked: Nav.run("client.tab.new_agent") }
         IconButton { icon: "plus"; iconSize: 17; onClicked: Nav.run("client.tab.new") }
     }
 

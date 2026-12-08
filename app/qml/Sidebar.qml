@@ -254,6 +254,8 @@ Item {
                 }
             }
             IconButton { icon: "command"; onClicked: sidebar.paletteRequested("", "") }
+            // New Agent Tab: pick a coding agent for the new tab.
+            IconButton { icon: "sparkles"; onClicked: Nav.run("client.tab.new_agent") }
             IconButton { icon: "plus"; iconSize: 17; onClicked: Nav.run("client.tab.new") }
         }
     }
@@ -308,6 +310,7 @@ Item {
             onClicked: mouse => {
                 sidebarMenu.items = [
                     { title: "New Tab", icon: "plus", shortcut: "Ctrl+Shift+T", run: () => Nav.run("client.tab.new") },
+                    { title: "New Agent Tab…", icon: "sparkles", shortcut: "Ctrl+Shift+A", run: () => Nav.run("client.tab.new_agent") },
                     { separator: true },
                     { title: "Rename Session…", icon: "pencil", run: () => sidebar.paletteRequested("rename-session", sidebar.currentSessionId) },
                     { title: "Close Session", icon: "x", run: () => Workspace.runAction("session.close", "{}") },
@@ -389,6 +392,7 @@ Item {
                                     const own = sidebar.sessions.filter(x => x.host === group.modelData.host);
                                     sessionMenu.items = [
                                         { title: "New Tab in Session", icon: "plus", run: () => Nav.run("client.tab.new", { session_id: sid }) },
+                                        { title: "New Agent Tab in Session…", icon: "sparkles", run: () => Nav.run("client.tab.new_agent", { session_id: sid }) },
                                         { separator: true },
                                         { title: "Rename Session…", icon: "pencil", run: () => sidebar.paletteRequested("rename-session", sid) },
                                         { separator: true },
@@ -414,6 +418,8 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             opacity: headerHover.hovered ? 1 : 0
                             Behavior on opacity { NumberAnimation { duration: Style.ms(100) } }
+                            IconButton { implicitWidth: 22; implicitHeight: 22; iconSize: 13; icon: "sparkles"
+                                onClicked: Nav.run("client.tab.new_agent", { session_id: group.sid }) }
                             IconButton { implicitWidth: 22; implicitHeight: 22; iconSize: 14; icon: "circle-plus"
                                 onClicked: Nav.run("client.tab.new", { session_id: group.sid }) }
                             IconButton { implicitWidth: 22; implicitHeight: 22; iconSize: 14; icon: "chevron-down"

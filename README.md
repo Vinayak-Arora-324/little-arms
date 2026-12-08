@@ -14,6 +14,7 @@ A native Linux desktop client for [Rex](https://www.superlogical.com/rex/docs/),
 - Tiled splits, multi-pane floating windows, pane zoom, drag-and-drop tabs/panes, and session/tab activity tracking
 - Automatic Omarchy theme sync plus built-in Rex themes and Ghostty/iTerm theme import
 - Command Palette, interactive Settings window, and customizable keyboard shortcuts
+- New Agent Tab (`Ctrl+Shift+A` or the ✨ button): open a tab running Claude Code, Codex, Antigravity and other coding agents detected on the tab's host (local or remote), or your own saved commands
 
 ## Installing
 

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Effects
 import LittleArms
 import "Actions.js" as Actions
+import "Harnesses.js" as Harnesses
 
 // The command palette as Rex draws it: a narrow card near the top of the
 // window, an inset search field, commands (and, once you type, tabs and
@@ -22,6 +23,75 @@ Item {
 
     readonly property bool inputPage: page === "rename-session" || page === "rename-tab"
     readonly property var choicePage: Actions.pages[page] || null
+
+    // New Agent Tab: what each host has installed ({ host: { found: [names],
+    // at, error } }), and the host being asked right now.
+    property var harnessFound: ({})
+    property string harnessProbing: ""
+    property string harnessRequest: ""
+    readonly property string harnessHost: {
+        const s = sessionById(targetSessionId);
+        return (s && s.host) || Workspace.hostKey || "local";
+    }
+    readonly property string harnessHostName: Remote.hostName(Remote.host(harnessHost)) || "this computer"
+    function probeHarnesses(force) {
+        const host = harnessHost;
+        const known = harnessFound[host];
+        // A minute old is fresh enough to show without asking again.
+        if (!force && known && !known.error && Date.now() - known.at < 60000) return;
+        harnessRequest = "harness:" + host + ":" + Date.now();
+        harnessProbing = host;
+        Workspace.probeHarnesses(harnessRequest, targetSessionId, JSON.stringify(Harnesses.commands()));
+    }
+    Connections {
+        target: Workspace
+        function onReply(id, ok, json) {
+            if (id !== cmd.harnessRequest) return;
+            let r = {};
+            try { r = JSON.parse(json); } catch (e) {}
+            const host = r.host || cmd.harnessProbing;
+            const next = Object.assign({}, cmd.harnessFound);
+            const had = next[host];
+            next[host] = ok ? { found: (r.harnesses || []).map(h => h.name), at: Date.now(), error: "" }
+                            : { found: had ? had.found : [], at: had ? had.at : 0, error: r.error || "failed" };
+            cmd.harnessFound = next;
+            cmd.harnessProbing = "";
+            cmd.harnessRequest = "";
+            // Before a query, the agent picked last (maybe only just found)
+            // gets the selection again; after one, the selection stays.
+            if (cmd.open && cmd.page === "harness") {
+                if (query.text) cmd.refreshKeepingSelection();
+                else cmd.rebuild();
+            }
+        }
+    }
+    readonly property string harnessStatus: {
+        if (page !== "harness") return "";
+        const known = harnessFound[harnessHost];
+        if (harnessProbing === harnessHost && !(known && known.at)) return "Looking on " + harnessHostName + "…";
+        if (known && known.error) return "Couldn't look on " + harnessHostName + ": " + known.error;
+        if (!known) return "";
+        const n = known.found.length;
+        return (n === 0 ? "No agents" : n === 1 ? "1 agent" : n + " agents") + " on " + harnessHostName
+             + (harnessProbing === harnessHost ? " · checking…" : "");
+    }
+    function launchHarness(command) {
+        Prefs.lastHarness = command || "";
+        const args = command ? { command: command } : {};
+        if (targetSessionId) args.session_id = targetSessionId;
+        hide();
+        Nav.run("client.tab.new", args);
+    }
+    function removeSelectedCustom() {
+        if (page !== "harness" || list.currentIndex < 0 || list.currentIndex >= results.count) return false;
+        const row = results.get(list.currentIndex);
+        if (row.kind !== "harness" || row.section !== "Custom") return false;
+        Prefs.customHarnesses = Harnesses.removeCustom(Prefs.customHarnesses, row.command);
+        const at = list.currentIndex;
+        rebuild();
+        list.currentIndex = Math.min(at, results.count - 1);
+        return true;
+    }
 
     visible: opacity > 0.01
     enabled: open
@@ -71,6 +141,7 @@ Item {
         }
         query.selectAll();
         open = true;
+        if (page === "harness") probeHarnesses(false);
         rebuild();
         query.forceActiveFocus();
     }
@@ -81,7 +152,8 @@ Item {
     function push(row) {
         results.append(Object.assign({ kind: "action", name: "", html: "", subtitle: "", detail: "", chevron: false,
                                        check: false, program: "", title: "", section: "", sessionId: "",
-                                       windowId: "", choice: "", tall: false, page: "", score: 0 }, row));
+                                       windowId: "", choice: "", tall: false, page: "", score: 0,
+                                       glyph: "", command: "" }, row));
     }
 
     // A session's row, or null when the query doesn't find it. With remote
@@ -105,8 +177,8 @@ Item {
         const was = list.currentIndex >= 0 && list.currentIndex < results.count ? results.get(list.currentIndex) : null;
         // By id where a row has one, so a rename keeps it selected; by title
         // only for rows without (Create).
-        const key = r => (r.sessionId || r.windowId || r.name || r.choice
-                          ? [r.kind, r.sessionId, r.windowId, r.name, r.choice] : [r.kind, r.title]).join("\u0001");
+        const key = r => (r.sessionId || r.windowId || r.name || r.choice || r.command
+                          ? [r.kind, r.sessionId, r.windowId, r.name, r.choice, r.command, r.section] : [r.kind, r.title]).join("\u0001");
         const wanted = was ? key(was) : "";
         rebuild();
         for (let i = 0; wanted && i < results.count; ++i) {
@@ -133,6 +205,48 @@ Item {
                 push({ kind: "choice", choice: String(c.id), title: c.title, html: Actions.highlight(c.title, m.indices, tint),
                        check: c.id === value || (typeof c.id === "number" && typeof value === "number" && Math.abs(c.id - value) < 0.001) });
             }
+        } else if (page === "harness") {
+            // The plain shell, the agents the tab's host has, then the
+            // user's own; with a query, it can also run or save what's typed.
+            const known = harnessFound[harnessHost];
+            const found = known ? known.found : [];
+            const last = Prefs.lastHarness;
+            const add = (entry, extra) => {
+                const m = Actions.match(q, entry.title + " " + entry.command);
+                if (!m) return;
+                const inTitle = (m.indices || []).filter(i => i < entry.title.length);
+                push(Object.assign({ kind: "harness", title: entry.title, command: entry.command,
+                                     html: Actions.highlight(entry.title, inTitle, tint),
+                                     glyph: entry.glyph || "", score: m.score,
+                                     check: entry.command === last }, extra || {}));
+            };
+            add({ title: "Shell", command: "", glyph: "terminal" }, { detail: "Plain terminal" });
+            for (const k of Harnesses.known) {
+                if (found.indexOf(k.command) < 0) continue;
+                add(k, { detail: k.command });
+            }
+            const custom = Harnesses.parseCustom(Prefs.customHarnesses);
+            for (const c of custom)
+                add({ title: c.title, command: c.command, glyph: "" },
+                    { section: "Custom", detail: c.title !== c.command ? c.command : "", program: Harnesses.program(c.command) });
+            const typed = Harnesses.entryFromInput(q);
+            if (typed) {
+                push({ kind: "harness-run", title: typed.command, command: typed.command, section: "Command",
+                       html: "Run “" + Actions.escapeHtml(typed.command) + "”", program: Harnesses.program(typed.command) });
+                if (!custom.some(c => c.command === typed.command))
+                    push({ kind: "harness-save", title: typed.title, command: typed.command, section: "Command",
+                           html: "Save “" + Actions.escapeHtml(typed.title) + "” as an agent",
+                           detail: typed.title !== typed.command ? typed.command : "" });
+            }
+            list.currentIndex = -1;
+            if (!q) {
+                for (let i = 0; i < results.count; ++i) {
+                    const r = results.get(i);
+                    if (r.kind === "harness" && r.command === last) { list.currentIndex = i; break; }
+                }
+            }
+            if (list.currentIndex < 0) list.currentIndex = results.count > 0 ? 0 : -1;
+            return;
         } else if (page === "hosts") {
             for (const h of Remote.hosts) {
                 if (h.state === "this_computer" || h.state === "duplicate") continue;
@@ -229,6 +343,19 @@ Item {
             Remote.openHost(Remote.host(row.choice), sessions);
             hide();
             return;
+        case "harness":
+        case "harness-run":
+            launchHarness(row.command);
+            return;
+        case "harness-save":
+            Prefs.customHarnesses = Harnesses.addCustom(Prefs.customHarnesses, { title: row.title, command: row.command });
+            query.text = "";
+            rebuild();
+            for (let i = 0; i < results.count; ++i) {
+                const r = results.get(i);
+                if (r.kind === "harness" && r.section === "Custom" && r.command === row.command) { list.currentIndex = i; break; }
+            }
+            return;
         }
         const action = Actions.list.find(a => a.name === row.name);
         if (action && action.page) {
@@ -297,6 +424,7 @@ Item {
                         Text {
                             visible: !query.text
                             text: cmd.page === "sessions" ? "Switch to or create a session…"
+                                : cmd.page === "harness" ? "Open a new tab with…"
                                 : cmd.page === "hosts" ? "Connect to a host…"
                                 : cmd.page === "rename-session" ? "Session name"
                                 : cmd.page === "rename-tab" ? "Tab name"
@@ -324,6 +452,12 @@ Item {
                                 event.accepted = true;
                             } else if (Prefs.vimMotionsInSearch && (event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_K) {
                                 list.decrementCurrentIndex();
+                                event.accepted = true;
+                            } else if (event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
+                                // Shift+Delete forgets a custom agent.
+                                event.accepted = cmd.removeSelectedCustom();
+                            } else if (event.key === Qt.Key_R && (event.modifiers & Qt.ControlModifier) && cmd.page === "harness") {
+                                cmd.probeHarnesses(true);
                                 event.accepted = true;
                             } else if (event.key === Qt.Key_Escape) {
                                 event.accepted = true;
@@ -392,7 +526,9 @@ Item {
                     required property bool check
                     required property string program
                     required property string title
+                    required property string glyph
                     required property bool tall
+                    readonly property bool hasIcon: kind === "tab" || kind === "harness" || kind === "harness-run"
                     readonly property bool selected: ListView.isCurrentItem
                     readonly property color fg: selected ? Style.t.onAccent : Style.t.text
                     width: list.width
@@ -407,17 +543,18 @@ Item {
                     }
                     ProgramIcon {
                         id: rowIcon
-                        visible: row.kind === "tab"
+                        visible: row.hasIcon
                         anchors.left: parent.left
                         anchors.leftMargin: 14
                         anchors.verticalCenter: parent.verticalCenter
+                        glyphs: row.glyph ? [row.glyph] : []
                         program: row.program
-                        title: row.title
-                        size: 22
+                        title: row.kind === "tab" ? row.title : ""
+                        size: row.tall ? 22 : 18
                     }
                     Column {
                         anchors.left: parent.left
-                        anchors.leftMargin: row.kind === "tab" ? 44 : 14
+                        anchors.leftMargin: row.kind === "tab" ? 44 : row.hasIcon ? 40 : 14
                         anchors.right: trailing.left
                         anchors.rightMargin: 8
                         anchors.verticalCenter: parent.verticalCenter
@@ -485,7 +622,30 @@ Item {
             Item {
                 width: parent.width
                 height: 30
+                // The picker's search on the tab's host; a click asks again.
+                Text {
+                    visible: cmd.page === "harness" && !!cmd.harnessStatus
+                    anchors.left: parent.left
+                    anchors.leftMargin: 12
+                    anchors.right: footerHint.left
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: cmd.harnessStatus
+                    elide: Text.ElideRight
+                    color: statusMouse.containsMouse ? Style.t.text : Style.t.textSecondary
+                    font.family: Style.uiFont
+                    font.pixelSize: 12
+                    renderType: Text.NativeRendering
+                    MouseArea {
+                        id: statusMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: cmd.probeHarnesses(true)
+                    }
+                }
                 Row {
+                    id: footerHint
                     anchors.right: parent.right
                     anchors.rightMargin: 12
                     anchors.verticalCenter: parent.verticalCenter

@@ -1210,6 +1210,7 @@ impl Hub {
             }
             Command::CallHost(host, method, params) => self.send(&host, HostCmd::Command(Command::Call(method, params))),
             Command::ProbeHost(id, address) => self.probe(id, address),
+            Command::ProbeHarnesses(id, session, names) => self.probe_harnesses(id, session, names),
             Command::Quit => {
                 for slot in &self.slots {
                     slot.forwards.close();
@@ -1373,6 +1374,40 @@ impl Hub {
             let id = QString::from(&id);
             let result = QString::from(&result);
             let _ = qt.queue(move |ws| ws.reply(id, ok, result));
+        });
+    }
+
+    /// Look for coding agents on the host of `session` (the shown session
+    /// when empty), in that session or, without one, its host's current one.
+    fn probe_harnesses(&self, id: String, session: String, names: Vec<String>) {
+        let host = if session.is_empty() {
+            self.active.clone()
+        } else {
+            self.host_of_session(&session).unwrap_or_else(|| self.active.clone())
+        };
+        let slot = self.slot(&host);
+        let session = if !session.is_empty() && slot.is_some_and(|s| s.cache.as_ref().is_some_and(|c| c.attached.contains(&session))) {
+            session
+        } else {
+            slot.and_then(|s| s.cache.as_ref())
+                .map(|c| if c.current.is_empty() { c.order.first().cloned().unwrap_or_default() } else { c.current.clone() })
+                .unwrap_or_default()
+        };
+        let control = slot.and_then(|s| s.control.clone()).filter(|c| !c.is_closed());
+        let qt = self.qt.clone();
+        tokio::spawn(async move {
+            let outcome = match control {
+                Some(control) => super::harness::probe(&control, &session, &names).await,
+                None => Err("not connected".into()),
+            };
+            let (ok, mut value) = match outcome {
+                Ok(v) => (true, v),
+                Err(e) => (false, json!({"error": e})),
+            };
+            value["host"] = json!(host);
+            let id = QString::from(&id);
+            let value = QString::from(&value.to_string());
+            let _ = qt.queue(move |ws| ws.reply(id, ok, value));
         });
     }
 

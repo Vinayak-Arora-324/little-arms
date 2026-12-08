@@ -45,7 +45,7 @@ const QML: &[&str] = &[
 const SINGLETONS: &[&str] = &["qml/Style.qml", "qml/Prefs.qml", "qml/Remote.qml", "qml/Nav.qml"];
 
 // Plain JS libraries ride along as resources at the module's path.
-const JS: &[&str] = &["qml/Actions.js", "qml/Icons.js", "qml/Programs.js", "qml/Glyphs.js", "qml/Activity.js", "qml/SettingsSchema.js"];
+const JS: &[&str] = &["qml/Actions.js", "qml/Icons.js", "qml/Programs.js", "qml/Glyphs.js", "qml/Activity.js", "qml/SettingsSchema.js", "qml/Harnesses.js"];
 
 fn main() {
     // libghostty-vt, Ghostty's terminal library, built from its own source
