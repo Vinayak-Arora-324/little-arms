@@ -106,6 +106,9 @@ Settings {
     property string terminalAnchor: "top"             // top, bottom
     property string lastSessionId: ""
     property string collapsedSessions: "[]"
+    // JSON map: "block|status|state|updated_at" -> when it was seen (ms), so
+    // statuses you've looked at stay seen across restarts.
+    property string seenActivity: "{}"
     property bool sidebarShowsActivity: false
     property bool sidebarOnlyOnlineHosts: false
 }

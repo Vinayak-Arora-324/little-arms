@@ -68,6 +68,8 @@ Item {
     // Blocked or failed tabs not yet seen, from Main; the eye's dot.
     property var attention: []
     property var isUnread: null
+    // Whether a status is still unseen, any state; for the session badges.
+    property var isUnseen: null
     property var statusTabVisible: state => true
     property bool canNavBack: false
     property bool canNavForward: false
@@ -361,17 +363,24 @@ Item {
                         owner: sidebar
                     }
 
-                    // Session header: its label, with new-tab and collapse on hover.
+                    // Session header: its label and the session's most pressing
+                    // program status, with new-tab and collapse on hover.
                     Item {
                         id: header
                         width: parent.width
                         height: sidebar.headerRowHeight
                         HoverHandler { id: headerHover }
+                        readonly property string status: Prefs.showsProgramStatusInTabs
+                            ? Activity.sessionState(group.modelData, sidebar.blocks, sidebar.isUnseen, sidebar.statusTabVisible)
+                            : ""
                         Text {
+                            id: headerLabel
                             anchors.left: parent.left
                             anchors.leftMargin: 20
-                            anchors.right: headerButtons.left
                             anchors.verticalCenter: parent.verticalCenter
+                            // As wide as the name, leaving room for the badge after it.
+                            width: Math.max(0, Math.min(implicitWidth,
+                                headerButtons.x - x - (sessionDot.visible ? sessionDot.width + sessionDot.anchors.leftMargin + 4 : 0)))
                             text: group.modelData.label || "untitled"
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
@@ -380,6 +389,15 @@ Item {
                             font.pixelSize: sidebar.headerTextSize
                             font.weight: Font.DemiBold
                             renderType: Text.NativeRendering
+                        }
+                        StatusDot {
+                            id: sessionDot
+                            visible: header.status !== ""
+                            anchors.left: headerLabel.right
+                            anchors.leftMargin: 7
+                            anchors.verticalCenter: headerLabel.verticalCenter
+                            size: 7 + Math.round(sidebar.scaleDelta * 0.4)
+                            status: header.status
                         }
                         MouseArea {
                             anchors.fill: parent

@@ -523,12 +523,37 @@ Window {
     // Blocked or failed tabs you haven't looked at since they changed; the
     // eye shows a dot while there are any. Looking at a tab (it's the one on
     // screen, with the window active) marks its current status seen, and a
-    // newer update lights it again.
-    property var seenActivity: ({})
+    // newer update lights it again. Kept in Prefs, so what you've seen stays
+    // seen after a restart.
+    property var seenActivity: loadSeen()
+    function loadSeen() {
+        try {
+            const m = JSON.parse(Prefs.seenActivity || "{}");
+            return m && typeof m === "object" && !Array.isArray(m) ? m : {};
+        } catch (e) {
+            return {};
+        }
+    }
+    // Keys carry the status's update time, so an old one never matches a
+    // newer status; drop them after a month, and keep the newest few thousand,
+    // so the file doesn't grow forever. Age rather than "still on the
+    // server", so a host that's offline for now keeps its seen statuses.
+    function pruneSeen(map) {
+        const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
+        let entries = Object.keys(map)
+            .filter(k => typeof map[k] === "number" && map[k] >= cutoff)
+            .map(k => [k, map[k]]);
+        if (entries.length > 2000) {
+            entries.sort((a, b) => b[1] - a[1]);
+            entries = entries.slice(0, 2000);
+        }
+        const out = {};
+        for (const [k, v] of entries) out[k] = v;
+        return out;
+    }
     // Each blocked or failed status on its own, not one per tab, so a newer
     // status in a visible pane can't hide an older one in a hidden pane.
-    readonly property var unseenAttention: {
-        const seen = seenActivity;
+    function unseenStatuses(states, sessions, blocks, seen) {
         const out = [];
         for (const sess of sessions) {
             for (const w of sess.windows || []) {
@@ -536,7 +561,7 @@ Window {
                     const statuses = blocks[id] && blocks[id].statuses ? blocks[id].statuses : {};
                     for (const sid in statuses) {
                         const r = statuses[sid];
-                        if (!r || (r.state !== "blocked" && r.state !== "error")) continue;
+                        if (!r || states.indexOf(r.state) < 0) continue;
                         const key = id + "|" + sid + "|" + r.state + "|" + (r.updated_at || "");
                         if (!seen[key])
                             out.push({ key: key, sessionId: sess.session_id, windowId: w.window_id, blockId: id });
@@ -546,25 +571,41 @@ Window {
         }
         return out;
     }
+    readonly property var unseenAttention: unseenStatuses(["blocked", "error"], sessions, blocks, seenActivity)
+    // Finished statuses not yet looked at, the same way: a session's check
+    // stays until you've seen the tab that finished. Kept apart from
+    // unseenAttention so the eye's dot still means "needs you".
+    readonly property var unseenDone: unseenStatuses(["done"], sessions, blocks, seenActivity)
     function isUnread(blockId, statusId, r) {
         if (!r || (r.state !== "blocked" && r.state !== "error")) return false;
         return !seenActivity[blockId + "|" + statusId + "|" + r.state + "|" + (r.updated_at || "")];
+    }
+    // Whether a status hasn't been looked at since it last changed, whatever
+    // its state: for the session headers.
+    function isUnseen(blockId, statusId, r) {
+        return !!r && !seenActivity[blockId + "|" + statusId + "|" + r.state + "|" + (r.updated_at || "")];
     }
     function markSeen() {
         // Covered by Settings, the palette or a sheet, the pane isn't seen.
         if (!root.active || !view || root.overlayOpen) return;
         let changed = false;
         const next = Object.assign({}, seenActivity);
-        for (const e of unseenAttention) {
+        const now = Date.now();
+        for (const e of unseenAttention.concat(unseenDone)) {
             // Its own pane has to be showing: not zoomed past or minimized.
             if (e.sessionId === Workspace.sessionId && e.windowId === view.active_window_id && panes.hasBlock(e.blockId)) {
-                next[e.key] = true;
+                next[e.key] = now;
                 changed = true;
             }
         }
-        if (changed) seenActivity = next;
+        if (changed) {
+            // Assigned before Prefs is written, which ends loadSeen()'s binding.
+            seenActivity = pruneSeen(next);
+            Prefs.seenActivity = JSON.stringify(seenActivity);
+        }
     }
     onUnseenAttentionChanged: Qt.callLater(markSeen)
+    onUnseenDoneChanged: Qt.callLater(markSeen)
     onViewChanged: { checkSwitch(); Qt.callLater(markSeen); Qt.callLater(recordNavFocus); }
     onActiveChanged: Qt.callLater(markSeen)
     onOverlayOpenChanged: Qt.callLater(markSeen)
@@ -914,6 +955,7 @@ Window {
         acceptsDrop: root.acceptsDrop
         attention: root.unseenAttention
         isUnread: root.isUnread
+        isUnseen: root.isUnseen
         statusTabVisible: st => root.statusChannelEnabled(st, "tabs")
         canNavBack: root.canNavBack
         canNavForward: root.canNavForward
