@@ -54,6 +54,37 @@ function tabStatus(window, blocks, isUnread) {
     return topRecord(Programs.windowBlockIds(window), blocks || {}, isUnread);
 }
 
+// The one status a session's header shows, across all its tabs and panes:
+// a program waiting for you first, then a failure, then a finish, then work
+// in progress. A failure or finish counts only until you've looked at the
+// tab it's in (isUnseen); waiting and working show for as long as they last.
+// shown(state), optional, leaves out states turned off in Settings. Returns
+// the state, or "" when there's nothing to show.
+function sessionState(session, blocks, isUnseen, shown) {
+    var best = "";
+    var windows = session && session.windows ? session.windows : [];
+    blocks = blocks || {};
+    for (var i = 0; i < windows.length; i++) {
+        var ids = Programs.windowBlockIds(windows[i]);
+        for (var j = 0; j < ids.length; j++) {
+            var info = blocks[ids[j]];
+            var statuses = info && info.statuses ? info.statuses : {};
+            for (var id in statuses) {
+                var r = statuses[id];
+                if (!r || !r.state || r.state === "idle")
+                    continue;
+                if ((r.state === "error" || r.state === "done") && !(isUnseen && isUnseen(ids[j], id, r)))
+                    continue;
+                if (shown && !shown(r.state))
+                    continue;
+                if (best === "" || rank(r.state) < rank(best))
+                    best = r.state;
+            }
+        }
+    }
+    return best;
+}
+
 // Every tab with activity, newest first within each state.
 function entries(sessions, blocks, includeIdle, isUnread) {
     var out = [];
