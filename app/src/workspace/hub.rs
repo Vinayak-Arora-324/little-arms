@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio::task::AbortHandle;
 
 use super::forward::{Forwards, Link};
+use super::naming::name_store;
 use super::{order_from, qobject, session_cwd_store, Command, Dirty, HostInput, SharedOpened, State, SHELL};
 
 pub(super) const LOCAL: &str = "local";
@@ -645,6 +646,11 @@ impl HostTask {
                     st.vanished(blocks);
                 }
             }
+            HostInput::AutoName { session, mark } => {
+                if let Some(st) = self.state.as_mut() {
+                    st.auto_name(&session, mark);
+                }
+            }
             HostInput::Hub(cmd) => self.hub_cmd(cmd).await,
         }
     }
@@ -957,6 +963,8 @@ impl State {
             sizes: HashMap::new(),
             theme: None,
             known: HashSet::new(),
+            auto_name_pending: HashMap::new(),
+            next_auto_name: 0,
             inbox,
             opened,
         }
@@ -992,6 +1000,7 @@ impl State {
         if boot["attach_all"]["sessions"].is_array() {
             let live: HashSet<&str> = self.order.iter().map(|(id, _)| id.as_str()).collect();
             session_cwd_store().lock().unwrap().prune_host(&self.host_key, &live);
+            name_store().lock().unwrap().prune_host(&self.host_key, &live);
         }
         // Blocks closed while we were away.
         self.prune();

@@ -11,8 +11,9 @@
 mod forward;
 mod harness;
 mod hub;
+mod naming;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -772,6 +773,8 @@ enum HostInput {
     /// Blocks that left every session a moment ago, each with its mark;
     /// release any still gone since then.
     Vanished { blocks: Vec<(String, u64)> },
+    /// A session's folders settled a moment ago; name it after them.
+    AutoName { session: String, mark: u64 },
 }
 
 /// A block's open (or opening) data stream. Dropping it stops the stream.
@@ -846,6 +849,11 @@ struct State {
     theme: Option<Value>,
     /// Every terminal block in any attached session, to notice ones that go.
     known: HashSet<String>,
+    /// Sessions waiting to be named after their folders, each with the mark
+    /// of its latest change: only the timer for that one acts, so a burst of
+    /// directory changes renames once.
+    auto_name_pending: HashMap<String, u64>,
+    next_auto_name: u64,
     /// This host's task, for streams to report back to.
     inbox: mpsc::UnboundedSender<HostInput>,
     opened: SharedOpened,
@@ -899,6 +907,11 @@ struct SessionCwdStore {
 }
 
 fn session_cwds_path() -> Option<PathBuf> {
+    state_file_path("session-cwds.json")
+}
+
+/// A file in Little Arms' state folder, `$XDG_STATE_HOME/little-arms/`.
+fn state_file_path(name: &str) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -907,7 +920,7 @@ fn session_cwds_path() -> Option<PathBuf> {
                 .filter(|v| !v.is_empty())
                 .map(|h| PathBuf::from(h).join(".local").join("state"))
         })?;
-    Some(base.join("little-arms").join("session-cwds.json"))
+    Some(base.join("little-arms").join(name))
 }
 
 impl SessionCwdStore {
@@ -955,20 +968,22 @@ impl SessionCwdStore {
 
     fn save(&self) {
         let Some(path) = self.path.as_deref() else { return };
-        save_session_cwds(path, &self.entries);
+        write_json_atomic(path, &SessionCwdsFileRef { version: 1, sessions: &self.entries });
     }
 }
 
-fn save_session_cwds(path: &Path, entries: &BTreeMap<String, StoredSessionCwd>) {
+/// Write `payload` as JSON to `path` through a temporary file, so a crash
+/// never leaves half a file behind.
+fn write_json_atomic(path: &Path, payload: &impl Serialize) {
     let Some(parent) = path.parent() else { return };
     if std::fs::create_dir_all(parent).is_err() {
         return;
     }
-    let payload = SessionCwdsFileRef { version: 1, sessions: entries };
-    let Ok(bytes) = serde_json::to_vec_pretty(&payload) else { return };
+    let Ok(bytes) = serde_json::to_vec_pretty(payload) else { return };
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".session-cwds.{}.{n}.tmp", std::process::id()));
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("state");
+    let tmp = parent.join(format!(".{stem}.{}.{n}.tmp", std::process::id()));
     let written = (|| -> std::io::Result<()> {
         use std::io::Write;
         let mut file = std::fs::File::create(&tmp)?;
@@ -1470,6 +1485,7 @@ impl State {
             self.blocks.insert(block, info);
         }
         self.record_session_cwd(session);
+        self.schedule_auto_name(session);
     }
 
     /// Open streams for the shown session's terminals and publish everything.
@@ -1603,6 +1619,8 @@ impl State {
                 self.views.remove(&id);
                 self.attached.remove(&id);
                 session_cwd_store().lock().unwrap().remove(&id);
+                naming::name_store().lock().unwrap().remove(&id);
+                self.auto_name_pending.remove(&id);
                 self.prune();
                 self.refresh_order().await;
                 if id == self.current {
@@ -1633,7 +1651,12 @@ impl State {
                             self.refresh_view(&session).await;
                         }
                     }
-                    "session_label_changed" => self.refresh_order().await,
+                    "session_label_changed" => {
+                        self.refresh_order().await;
+                        // Notice a rename from elsewhere (`rex`, another
+                        // app), and take in a fresh random name.
+                        self.schedule_auto_name(&session);
+                    }
                     "block_event" => self.handle_block_event(&session, &inner["payload"]),
                     _ => {}
                 }
@@ -1681,6 +1704,7 @@ impl State {
         }
         if matches!(name, "pwd_changed" | "process_changed") {
             self.record_session_cwd(session);
+            self.schedule_auto_name(session);
         }
         self.publish_blocks();
     }
@@ -2001,6 +2025,66 @@ impl State {
                 session_cwd_store().lock().unwrap().set(&self.host_key, session, dir);
                 return;
             }
+        }
+    }
+
+    /// Name a session after its folders a moment from now, once a burst of
+    /// changes (a `cd`, a tab opening) has settled.
+    fn schedule_auto_name(&mut self, session: &str) {
+        if session.is_empty() {
+            return;
+        }
+        self.next_auto_name += 1;
+        let mark = self.next_auto_name;
+        self.auto_name_pending.insert(session.to_string(), mark);
+        let inbox = self.inbox.clone();
+        let session = session.to_string();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let _ = inbox.send(HostInput::AutoName { session, mark });
+        });
+    }
+
+    /// The distinct folders a session's panes are in (git roots on a local
+    /// host). Panes whose folder isn't known yet don't count.
+    fn session_folders(&self, session: &str) -> BTreeSet<String> {
+        let Some(view) = self.views.get(session) else { return BTreeSet::new() };
+        Self::terminal_blocks(view)
+            .iter()
+            .filter_map(|b| self.blocks.get(b))
+            .filter_map(|info| working_dir_for(info, self.local))
+            .map(|dir| self.normalize_session_cwd(dir))
+            .collect()
+    }
+
+    /// Name a session after the one folder its panes are in, or give it back
+    /// its random name when they're in several; see `naming`.
+    fn auto_name(&mut self, session: &str, mark: u64) {
+        if self.auto_name_pending.get(session) != Some(&mark) {
+            return;
+        }
+        self.auto_name_pending.remove(session);
+        if self.control.is_closed() || !self.views.contains_key(session) {
+            return;
+        }
+        let Some(label) = self.order.iter().find(|(id, _)| id == session).map(|(_, l)| l.clone()) else { return };
+        let taken: HashSet<&str> =
+            self.order.iter().filter(|(id, _)| id != session).map(|(_, l)| l.as_str()).collect();
+        let home = if self.local { std::env::var("HOME").ok().filter(|h| h.starts_with('/')) } else { None };
+        let folders = self.session_folders(session);
+        let known = naming::name_store().lock().unwrap().get(session);
+        let decision = naming::decide(&label, &folders, &known, &taken, home.as_deref());
+        naming::name_store().lock().unwrap().set(&self.host_key, session, decision.record);
+        let Some(next) = decision.label else { return };
+        self.control.send("session.set_label", json!({"session_id": session, "label": next}));
+        // Show it straight away, and keep the next session from taking the
+        // same name before the server's echo arrives. An empty label is the
+        // server's to fill in.
+        if !next.is_empty()
+            && let Some(entry) = self.order.iter_mut().find(|(id, _)| id == session)
+        {
+            entry.1 = next;
+            self.publish_sessions();
         }
     }
 
@@ -2511,6 +2595,13 @@ impl State {
             "session.close" => send("session.destroy", json!({"session_id": s, "undoable": true})),
             "session.rename" => {
                 if let Some(label) = args["label"].as_str() {
+                    // A name of the user's own stops auto-naming; clearing
+                    // it hands the session back.
+                    {
+                        let mut names = naming::name_store().lock().unwrap();
+                        let record = naming::renamed(&names.get(&s), label);
+                        names.set(&self.host_key, &s, record);
+                    }
                     send("session.set_label", json!({"session_id": s, "label": label}));
                 }
             }
