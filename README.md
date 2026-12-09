@@ -8,7 +8,11 @@ A native Linux desktop client for [Rex](https://www.superlogical.com/rex/docs/),
 > **Disclaimer:** Little Arms is an unofficial, independent project and is not affiliated with, endorsed by, or maintained by Superlogical or the official Rex project. Little Arms is **only a client** for Rex — it does not include or bundle the Rex server.
 
 ## Features
-- In this fork I have added a way for some persistence of which folders were open in the sessions themselves, QOL improvements for the scaling and a way to automatically open different harnesses in the default folder of a particular session.
+### Changes in this fork
+
+- Session directory persistence:** Remembers each session's last working directory across empty sessions and opens new tabs in the session's git root (or active tab's folder).
+- New Agent Tab (`Ctrl+Shift+A` / ✨):** Launches coding agents (Claude Code, Codex, Antigravity, or custom saved commands) directly in the session's default folder, locally or remotely.
+- UI scaling & input QoL:** Added an interface scale setting (including sidebar text/rows) and smoother wheel scrolling in mouse-tracking mode.
 - Native Wayland client for local and remote (`ssh://`, `http://`, `https://`, Tailscale) Rex servers
 - Terminal rendering backed by statically linked `libghostty-vt` (Kitty graphics, ligatures, cursor styles, OSC 52 clipboard, clickable links with automatic SSH port forwarding)
 - Tiled splits, multi-pane floating windows, pane zoom, drag-and-drop tabs/panes, and session/tab activity tracking
