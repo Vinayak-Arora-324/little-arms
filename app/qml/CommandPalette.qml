@@ -77,7 +77,9 @@ Item {
     }
     function launchHarness(command) {
         Prefs.lastHarness = command || "";
-        const args = command ? { command: command } : {};
+        // Picked for another session (its sidebar button): the window
+        // follows the new tab there.
+        const args = command ? { command: command, show: true } : { show: true };
         if (targetSessionId) args.session_id = targetSessionId;
         hide();
         Nav.run("client.tab.new", args);

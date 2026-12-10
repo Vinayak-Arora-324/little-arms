@@ -854,7 +854,18 @@ Window {
             // A tab made in another session doesn't show, so nothing waits.
             parkKeyboard("", "");
         }
+        // A tab made from a session's own button or menu (`show`) shows,
+        // even in another session: the window moves there once Rex has made
+        // it, so it lands on the new tab. Anything else (a `rex do`, say)
+        // leaves the view where it is.
+        let showIn = "";
+        if (name === "client.tab.new" && args && args.show !== undefined) {
+            if (args.show && args.session_id && args.session_id !== Workspace.sessionId) showIn = args.session_id;
+            args = Object.assign({}, args);
+            delete args.show;
+        }
         Workspace.runAction(name, JSON.stringify(args || {}));
+        if (showIn) Nav.switchSession(showIn);
     }
 
     // A pane dragged out of the pane area can move into another tab of the

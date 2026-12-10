@@ -409,7 +409,7 @@ Item {
                                     // Sessions move within their own host's order.
                                     const own = sidebar.sessions.filter(x => x.host === group.modelData.host);
                                     sessionMenu.items = [
-                                        { title: "New Tab in Session", icon: "plus", run: () => Nav.run("client.tab.new", { session_id: sid }) },
+                                        { title: "New Tab in Session", icon: "plus", run: () => Nav.run("client.tab.new", { session_id: sid, show: true }) },
                                         { title: "New Agent Tab in Session…", icon: "sparkles", run: () => Nav.run("client.tab.new_agent", { session_id: sid }) },
                                         { separator: true },
                                         { title: "Rename Session…", icon: "pencil", run: () => sidebar.paletteRequested("rename-session", sid) },
@@ -439,7 +439,7 @@ Item {
                             IconButton { implicitWidth: 22; implicitHeight: 22; iconSize: 13; icon: "sparkles"
                                 onClicked: Nav.run("client.tab.new_agent", { session_id: group.sid }) }
                             IconButton { implicitWidth: 22; implicitHeight: 22; iconSize: 14; icon: "circle-plus"
-                                onClicked: Nav.run("client.tab.new", { session_id: group.sid }) }
+                                onClicked: Nav.run("client.tab.new", { session_id: group.sid, show: true }) }
                             IconButton { implicitWidth: 22; implicitHeight: 22; iconSize: 14; icon: "chevron-down"
                                 rotation: group.collapsed ? -90 : 0
                                 onClicked: sidebar.toggleCollapsed(group.sid) }
