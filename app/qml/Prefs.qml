@@ -109,6 +109,10 @@ Settings {
     // JSON map: "block|status|state|updated_at" -> when it was seen (ms), so
     // statuses you've looked at stay seen across restarts.
     property string seenActivity: "{}"
+    // JSON map: "block|status" -> {host, instance, session, block, status,
+    // record, kept (ms)}: finishes and failures not yet seen, so they outlast
+    // a restart of their Rex server (see Activity.keepUnseen).
+    property string keptActivity: "{}"
     property bool sidebarShowsActivity: false
     property bool sidebarOnlyOnlineHosts: false
 }

@@ -85,6 +85,142 @@ function sessionState(session, blocks, isUnseen, shown) {
     return best;
 }
 
+// The key a status is marked seen under. It carries the update time, so a
+// newer status with the same id isn't seen until you look again.
+function seenKey(blockId, statusId, r) {
+    return blockId + "|" + statusId + "|" + r.state + "|" + (r.updated_at || "");
+}
+
+// Finishes and failures you haven't looked at, kept so a restart of the Rex
+// server doesn't lose them: Rex brings back its sessions, tabs and panes with
+// the same ids, but not the programs in them or their statuses. The map is
+// keyed "block|status id"; each entry holds the record, its pane's host, and
+// the server instance it came from:
+//   {host, instance, session, block, status, record, kept (ms)}
+// Under the instance that reported it, Rex is the source of truth and the
+// entry only mirrors it. Once the host runs another instance, the entry
+// stands in for the lost record (withKept) until you look at its tab or the
+// pane reports something new.
+
+var keptMaxAge = 30 * 24 * 3600 * 1000;
+var keptMax = 500;
+
+function sameRecord(a, b) {
+    return !!a && !!b && a.state === b.state && (a.updated_at || "") === (b.updated_at || "");
+}
+
+// Whether the pane has reported something since the kept record: any status
+// but idle (a resumed program may start out idle) that isn't the kept one
+// itself, which the app can still have on screen from before the restart.
+function superseded(info, e) {
+    var statuses = info && info.statuses ? info.statuses : {};
+    for (var id in statuses) {
+        var r = statuses[id];
+        if (!r || !r.state || r.state === "idle")
+            continue;
+        if (id === e.status && sameRecord(r, e.record))
+            continue;
+        return true;
+    }
+    return false;
+}
+
+// The kept map brought up to date with what the hosts report now: unseen
+// finishes and failures added, entries you've seen, Rex removed or replaced,
+// or the pane moved past dropped. instances maps each online host's key to
+// its server's instance_id; entries for hosts not in it are left alone. Reads
+// the live blocks, never ones withKept filled in. Returns a new map, or null
+// when nothing changed.
+function keepUnseen(kept, sessions, blocks, seen, instances, now) {
+    kept = kept || {};
+    blocks = blocks || {};
+    seen = seen || {};
+    instances = instances || {};
+    var next = {};
+    var changed = false;
+    for (var k in kept) {
+        var e = kept[k];
+        if (!e || typeof e !== "object" || !e.record || !e.host || !e.block || typeof e.status !== "string"
+            || seen[seenKey(e.block, e.status, e.record)] || !(now - (e.kept || 0) < keptMaxAge)) {
+            changed = true;
+            continue;
+        }
+        var inst = instances[e.host];
+        var info = blocks[e.block];
+        if (inst && info) {
+            var live = info.statuses ? info.statuses[e.status] : null;
+            // Rex removed or replaced it, so it's over (or kept again below).
+            if (inst === e.instance && !sameRecord(live, e.record)) {
+                changed = true;
+                continue;
+            }
+            if (inst !== e.instance && superseded(info, e)) {
+                changed = true;
+                continue;
+            }
+        }
+        next[k] = e;
+    }
+    for (var i = 0; i < sessions.length; i++) {
+        var s = sessions[i];
+        var instance = instances[s.host];
+        if (!instance)
+            continue;
+        var windows = s.windows || [];
+        for (var j = 0; j < windows.length; j++) {
+            var ids = Programs.windowBlockIds(windows[j]);
+            for (var b = 0; b < ids.length; b++) {
+                var statuses = blocks[ids[b]] && blocks[ids[b]].statuses ? blocks[ids[b]].statuses : {};
+                for (var sid in statuses) {
+                    var r = statuses[sid];
+                    if (!r || (r.state !== "done" && r.state !== "error") || seen[seenKey(ids[b], sid, r)])
+                        continue;
+                    var key = ids[b] + "|" + sid;
+                    // The same record keeps the instance it came from: right
+                    // after a reconnect the app can still show the old
+                    // server's statuses.
+                    if (next[key] && sameRecord(next[key].record, r))
+                        continue;
+                    next[key] = { host: s.host, instance: instance, session: s.session_id, block: ids[b],
+                                  status: sid, record: r, kept: now };
+                    changed = true;
+                }
+            }
+        }
+    }
+    var keys = Object.keys(next);
+    if (keys.length > keptMax) {
+        keys.sort(function (x, y) { return next[y].kept - next[x].kept; });
+        for (var n = keptMax; n < keys.length; n++)
+            delete next[keys[n]];
+        changed = true;
+    }
+    return changed ? next : null;
+}
+
+// blocks with every kept record that outlived its server put back in its
+// pane, marked restored, so tabs, session headers and the Activity list show
+// it as before. Only into panes the app knows, and not over newer activity.
+function withKept(blocks, kept, instances) {
+    var out = null;
+    for (var k in kept || {}) {
+        var e = kept[k];
+        var inst = e && instances ? instances[e.host] : null;
+        if (!inst || inst === e.instance)
+            continue;
+        var info = (out || blocks)[e.block];
+        if (!info || superseded(info, e))
+            continue;
+        if (!out)
+            out = Object.assign({}, blocks);
+        var filled = Object.assign({}, info);
+        filled.statuses = Object.assign({}, info.statuses || {});
+        filled.statuses[e.status] = Object.assign({}, e.record, { restored: true });
+        out[e.block] = filled;
+    }
+    return out || blocks;
+}
+
 // Every tab with activity, newest first within each state.
 function entries(sessions, blocks, includeIdle, isUnread) {
     var out = [];
@@ -111,6 +247,7 @@ function entries(sessions, blocks, includeIdle, isUnread) {
                 windowId: windows[j].window_id,
                 blockId: top.blockId,
                 state: top.record.state,
+                restored: !!top.record.restored,
                 unread: !!top.unread,
                 kind: top.record.kind || "",
                 progress: top.record.progress === undefined ? null : top.record.progress,
@@ -136,8 +273,10 @@ function stateLabel(e) {
     if (e.state === "blocked")
         return e.kind === "permission" ? "Needs permission" : e.kind === "question" ? "Has a question"
              : e.kind === "auth" ? "Needs a password" : "Waiting";
-    if (e.state === "error") return "Failed";
-    if (e.state === "done") return "Done";
+    // Restored ones happened before the Rex server restarted; the program
+    // that reported them isn't running any more.
+    if (e.state === "error") return e.restored ? "Failed before Rex restarted" : "Failed";
+    if (e.state === "done") return e.restored ? "Done before Rex restarted" : "Done";
     if (e.state === "working") return e.progress !== null ? "Working · " + e.progress + "%" : "Working";
     return "Idle";
 }

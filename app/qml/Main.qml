@@ -29,7 +29,11 @@ Window {
     // titleRevision re-reads the blocks so every title follows Settings >
     // Terminal > Titles as soon as it changes.
     property int titleRevision: 0
-    readonly property var blocks: titleRevision >= 0 && Workspace.blocksJson ? JSON.parse(Workspace.blocksJson) : ({})
+    // As the servers have them now.
+    readonly property var liveBlocks: titleRevision >= 0 && Workspace.blocksJson ? JSON.parse(Workspace.blocksJson) : ({})
+    // What the app shows: the live blocks, plus finishes and failures you
+    // hadn't seen when their Rex server restarted (see keptActivity).
+    readonly property var blocks: Activity.withKept(liveBlocks, keptActivity, hostInstances)
     readonly property var sessions: Workspace.sessionsJson ? JSON.parse(Workspace.sessionsJson) : []
     readonly property string sessionLabel: {
         for (const s of sessions)
@@ -92,7 +96,7 @@ Window {
             navIndex = kept.length ? Math.max(0, Math.min(newIndex, kept.length - 1)) : -1;
         }
     }
-    onSessionsChanged: Qt.callLater(pruneNavHistory)
+    onSessionsChanged: { Qt.callLater(pruneNavHistory); Qt.callLater(updateKept); }
     function recordNavFocus() {
         if (navJumping || !Workspace.sessionId || !view || !view.active_window_id) return;
         const blockId = panes.focusedBlockId || "";
@@ -525,15 +529,37 @@ Window {
     // screen, with the window active) marks its current status seen, and a
     // newer update lights it again. Kept in Prefs, so what you've seen stays
     // seen after a restart.
-    property var seenActivity: loadSeen()
-    function loadSeen() {
+    property var seenActivity: loadMap(Prefs.seenActivity)
+    function loadMap(json) {
         try {
-            const m = JSON.parse(Prefs.seenActivity || "{}");
+            const m = JSON.parse(json || "{}");
             return m && typeof m === "object" && !Array.isArray(m) ? m : {};
         } catch (e) {
             return {};
         }
     }
+    // Finishes and failures you haven't seen, kept in Prefs too: Rex brings
+    // its panes back after a server restart (a reboot, say) but not their
+    // statuses, and these stand in for them until you look. Activity.js has
+    // the rules.
+    property var keptActivity: loadMap(Prefs.keptActivity)
+    // Each online host's server instance, which changes when it restarts.
+    readonly property var hostInstances: {
+        const out = {};
+        for (const h of Remote.hosts)
+            if (h.state === "online" && h.status && h.status.instance_id)
+                out[h.key] = h.status.instance_id;
+        return out;
+    }
+    function updateKept() {
+        const next = Activity.keepUnseen(keptActivity, sessions, liveBlocks, seenActivity, hostInstances, Date.now());
+        if (!next) return;
+        // Assigned before Prefs is written, which ends loadMap()'s binding.
+        keptActivity = next;
+        Prefs.keptActivity = JSON.stringify(next);
+    }
+    onHostInstancesChanged: Qt.callLater(updateKept)
+    onSeenActivityChanged: Qt.callLater(updateKept)
     // Keys carry the status's update time, so an old one never matches a
     // newer status; drop them after a month, and keep the newest few thousand,
     // so the file doesn't grow forever. Age rather than "still on the
@@ -562,7 +588,7 @@ Window {
                     for (const sid in statuses) {
                         const r = statuses[sid];
                         if (!r || states.indexOf(r.state) < 0) continue;
-                        const key = id + "|" + sid + "|" + r.state + "|" + (r.updated_at || "");
+                        const key = Activity.seenKey(id, sid, r);
                         if (!seen[key])
                             out.push({ key: key, sessionId: sess.session_id, windowId: w.window_id, blockId: id });
                     }
@@ -578,12 +604,12 @@ Window {
     readonly property var unseenDone: unseenStatuses(["done"], sessions, blocks, seenActivity)
     function isUnread(blockId, statusId, r) {
         if (!r || (r.state !== "blocked" && r.state !== "error")) return false;
-        return !seenActivity[blockId + "|" + statusId + "|" + r.state + "|" + (r.updated_at || "")];
+        return !seenActivity[Activity.seenKey(blockId, statusId, r)];
     }
     // Whether a status hasn't been looked at since it last changed, whatever
     // its state: for the session headers.
     function isUnseen(blockId, statusId, r) {
-        return !!r && !seenActivity[blockId + "|" + statusId + "|" + r.state + "|" + (r.updated_at || "")];
+        return !!r && !seenActivity[Activity.seenKey(blockId, statusId, r)];
     }
     function markSeen() {
         // Covered by Settings, the palette or a sheet, the pane isn't seen.
@@ -599,7 +625,7 @@ Window {
             }
         }
         if (changed) {
-            // Assigned before Prefs is written, which ends loadSeen()'s binding.
+            // Assigned before Prefs is written, which ends loadMap()'s binding.
             seenActivity = pruneSeen(next);
             Prefs.seenActivity = JSON.stringify(seenActivity);
         }
@@ -611,11 +637,14 @@ Window {
     onOverlayOpenChanged: Qt.callLater(markSeen)
 
     property var seenStates: null   // "block/status id" -> state, once loaded
-    onBlocksChanged: {
+    // Only the live blocks notify: a kept status put back after a server
+    // restart isn't news.
+    onLiveBlocksChanged: {
+        Qt.callLater(updateKept);
         const next = {};
         const changed = [];
-        for (const id in blocks) {
-            const statuses = blocks[id] && blocks[id].statuses ? blocks[id].statuses : {};
+        for (const id in liveBlocks) {
+            const statuses = liveBlocks[id] && liveBlocks[id].statuses ? liveBlocks[id].statuses : {};
             for (const sid in statuses) {
                 const r = statuses[sid];
                 if (!r || !r.state) continue;
