@@ -25,6 +25,7 @@ var list = [
 
     { name: "client.tab.new", title: "New Tab", category: "Tab", keys: "Ctrl+Shift+T" },
     { name: "client.tab.new_agent", title: "New Agent Tab…", category: "Tab", keys: "Ctrl+Shift+A", page: "harness" },
+    { name: "client.tab.default_agent", title: "Default Coding Agent…", category: "Tab", keys: "", page: "default-harness" },
     { name: "client.tab.close", title: "Close Tab", category: "Tab", keys: "Ctrl+Alt+W" },
     { name: "client.tab.close_others", title: "Close Other Tabs", category: "Tab", keys: "" },
     { name: "client.tab.rename", title: "Rename Tab", category: "Tab", keys: "", page: "rename-tab" },

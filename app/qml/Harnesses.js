@@ -89,3 +89,17 @@ function addCustom(json, entry) {
 function removeCustom(json, command) {
     return JSON.stringify(parseCustom(json).filter(function (c) { return c.command !== command; }));
 }
+
+function labelFor(command, customJson) {
+    var cmd = String(command || "").trim();
+    if (!cmd)
+        return "";
+    var k = byCommand(cmd);
+    if (k)
+        return k.title;
+    var custom = parseCustom(customJson);
+    for (var i = 0; i < custom.length; i++)
+        if (custom[i].command === cmd)
+            return custom[i].title;
+    return cmd;
+}

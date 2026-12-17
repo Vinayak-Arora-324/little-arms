@@ -146,7 +146,27 @@ Flickable {
 
         SettingGroup {
             title: "New Agent Tab"
-            note: "Ctrl+Shift+A or the sparkles button opens a new tab running a coding agent. Agents installed on the tab's host are found on their own; add your own commands here, such as claude --resume, or name one with Name = command."
+            note: "Use the toolbar sparkles button to set a default coding agent for session buttons (right-click a session's sparkles button or press Ctrl+Shift+A to pick another). Agents installed on the tab's host are found on their own; add your own commands here, such as claude --resume, or name one with Name = command."
+
+            SettingRow {
+                readonly property string defaultLabel: Harnesses.labelFor(Prefs.defaultHarness, Prefs.customHarnesses)
+                title: "Default agent"
+                desc: !Prefs.defaultHarness ? "Ask every time"
+                    : defaultLabel !== Prefs.defaultHarness ? defaultLabel + " (" + Prefs.defaultHarness + ")"
+                    : defaultLabel
+                Row {
+                    spacing: 8
+                    SettingButton {
+                        visible: !!Prefs.defaultHarness
+                        text: "Clear"
+                        onClicked: Prefs.defaultHarness = ""
+                    }
+                    SettingButton {
+                        text: "Choose…"
+                        onClicked: Nav.run("client.tab.default_agent")
+                    }
+                }
+            }
 
             Repeater {
                 model: page.customAgents
@@ -157,7 +177,11 @@ Flickable {
                     SettingButton {
                         text: "Remove"
                         icon: "x"
-                        onClicked: Prefs.customHarnesses = Harnesses.removeCustom(Prefs.customHarnesses, modelData.command)
+                        onClicked: {
+                            Prefs.customHarnesses = Harnesses.removeCustom(Prefs.customHarnesses, modelData.command);
+                            if (Prefs.defaultHarness === modelData.command && !Harnesses.byCommand(modelData.command))
+                                Prefs.defaultHarness = "";
+                        }
                     }
                 }
             }

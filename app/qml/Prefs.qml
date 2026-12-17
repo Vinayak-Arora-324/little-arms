@@ -76,6 +76,7 @@ Settings {
     // New Agent Tab picker.
     property string customHarnesses: "[]"            // JSON array of { title, command }
     property string lastHarness: ""                   // command last picked; "" = plain shell
+    property string defaultHarness: ""                // default coding agent command; "" = ask each time
 
     // General & Remote Hosts.
     property string clientLabel: ""                   // rex.client.label; empty = hostname

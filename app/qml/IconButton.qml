@@ -10,8 +10,10 @@ Rectangle {
     property real restOpacity: 0.62
     property bool showDot: false
     property bool active: false
+    property bool acceptsRightClick: false
     readonly property bool hovered: mouse.containsMouse
     signal clicked()
+    signal rightClicked()
 
     implicitWidth: 28
     implicitHeight: 28
@@ -41,6 +43,10 @@ Rectangle {
         id: mouse
         anchors.fill: parent
         hoverEnabled: true
-        onClicked: button.clicked()
+        acceptedButtons: button.acceptsRightClick ? (Qt.LeftButton | Qt.RightButton) : Qt.LeftButton
+        onClicked: ev => {
+            if (ev.button === Qt.RightButton) button.rightClicked();
+            else button.clicked();
+        }
     }
 }

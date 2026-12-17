@@ -248,16 +248,18 @@ Item {
                 // Something is waiting for you.
                 Rectangle {
                     visible: sidebar.attention.length > 0 && !sidebar.showingActivity
-                    width: 7; height: 7; radius: 3.5
-                    x: parent.width - 9; y: 4
-                    color: Style.t.accent
+                    width: 8; height: 8; radius: 4
+                    x: parent.width - 9; y: 3
+                    color: sidebar.attention.some(a => a.state === "blocked")
+                         ? (Style.t.palette && Style.t.palette[3] ? Style.t.palette[3] : "#e8c46c")
+                         : (Style.t.palette && Style.t.palette[1] ? Style.t.palette[1] : "#ef6b73")
                     border.width: 1
                     border.color: Style.t.chrome
                 }
             }
             IconButton { icon: "command"; onClicked: sidebar.paletteRequested("", "") }
-            // New Agent Tab: pick a coding agent for the new tab.
-            IconButton { icon: "sparkles"; onClicked: Nav.run("client.tab.new_agent") }
+            // Default Coding Agent: choose which agent session sparkles buttons launch.
+            IconButton { icon: "sparkles"; onClicked: Nav.run("client.tab.default_agent") }
             IconButton { icon: "plus"; iconSize: 17; onClicked: Nav.run("client.tab.new") }
         }
     }
@@ -370,9 +372,10 @@ Item {
                         width: parent.width
                         height: sidebar.headerRowHeight
                         HoverHandler { id: headerHover }
-                        readonly property string status: Prefs.showsProgramStatusInTabs
-                            ? Activity.sessionState(group.modelData, sidebar.blocks, sidebar.isUnseen, sidebar.statusTabVisible)
-                            : ""
+                        readonly property var statusInfo: Prefs.showsProgramStatusInTabs
+                            ? Activity.sessionStatus(group.modelData, sidebar.blocks, sidebar.isUnseen, sidebar.statusTabVisible)
+                            : null
+                        readonly property string status: statusInfo ? statusInfo.state : ""
                         Text {
                             id: headerLabel
                             anchors.left: parent.left
@@ -384,7 +387,9 @@ Item {
                             text: group.modelData.label || "untitled"
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
-                            color: Style.t.textSecondary
+                            color: header.status === "blocked" ? Style.t.warningText
+                                 : header.status === "error" ? Style.t.dangerText
+                                 : Style.t.textSecondary
                             font.family: Style.uiFont
                             font.pixelSize: sidebar.headerTextSize
                             font.weight: Font.DemiBold
@@ -396,8 +401,10 @@ Item {
                             anchors.left: headerLabel.right
                             anchors.leftMargin: 7
                             anchors.verticalCenter: headerLabel.verticalCenter
-                            size: 7 + Math.round(sidebar.scaleDelta * 0.4)
+                            size: 12 + Math.round(sidebar.scaleDelta * 0.4)
                             status: header.status
+                            kind: header.statusInfo ? header.statusInfo.kind : ""
+                            progress: header.statusInfo ? header.statusInfo.progress : null
                         }
                         MouseArea {
                             anchors.fill: parent
@@ -437,7 +444,9 @@ Item {
                             opacity: headerHover.hovered ? 1 : 0
                             Behavior on opacity { NumberAnimation { duration: Style.ms(100) } }
                             IconButton { implicitWidth: 22; implicitHeight: 22; iconSize: 13; icon: "sparkles"
-                                onClicked: Nav.run("client.tab.new_agent", { session_id: group.sid }) }
+                                acceptsRightClick: true
+                                onClicked: Nav.run("client.tab.new_agent", { session_id: group.sid, useDefault: true })
+                                onRightClicked: Nav.run("client.tab.new_agent", { session_id: group.sid }) }
                             IconButton { implicitWidth: 22; implicitHeight: 22; iconSize: 14; icon: "circle-plus"
                                 onClicked: Nav.run("client.tab.new", { session_id: group.sid, show: true }) }
                             IconButton { implicitWidth: 22; implicitHeight: 22; iconSize: 14; icon: "chevron-down"
@@ -484,6 +493,14 @@ Item {
                             height: visible ? sidebar.tabRowHeight : 0
                             radius: Style.capsule(height)
                             readonly property var status: Activity.tabStatus(modelData, sidebar.blocks)
+                            readonly property bool blockedVisible: Prefs.showsProgramStatusInTabs && !!status
+                                                                 && status.record.state === "blocked"
+                                                                 && sidebar.statusTabVisible("blocked")
+                            readonly property color blockedTint: Style.t.palette && Style.t.palette[3] ? Style.t.palette[3] : "#e8c46c"
+                            readonly property color surfaceColor: dropHover ? Qt.tint(Style.t.chrome, Qt.alpha(Style.t.accent, 0.25))
+                                                                : selected ? (blockedVisible ? Qt.tint(Style.t.containerActive, Qt.alpha(blockedTint, 0.14)) : Style.t.containerActive)
+                                                                : blockedVisible ? Qt.tint(Style.t.chrome, Qt.alpha(blockedTint, rowHover.hovered ? 0.16 : 0.10))
+                                                                : rowHover.hovered ? Qt.tint(Style.t.chrome, Qt.alpha(Style.t.text, 0.05)) : Style.t.chrome
                             readonly property bool dropHover: {
                                 const p = mapFromItem(sidebar, sidebar.dragPoint.x, sidebar.dragPoint.y);
                                 // Only the part of the row the list shows counts, not
@@ -502,11 +519,11 @@ Item {
                                 else if (sidebar.dropTarget && sidebar.dropTarget.window_id === modelData.window_id)
                                     sidebar.dropTarget = null;
                             }
-                            color: dropHover ? Qt.alpha(Style.t.accent, 0.25)
-                                 : selected ? Style.t.containerActive
-                                 : rowHover.hovered ? Qt.alpha(Style.t.text, 0.05) : "transparent"
-                            border.width: selected || dropHover ? 1 : 0
-                            border.color: dropHover ? Style.t.accent : Qt.alpha(Style.t.text, 0.1)
+                            color: dropHover || selected || blockedVisible || rowHover.hovered ? surfaceColor : "transparent"
+                            border.width: selected || dropHover || blockedVisible ? 1 : 0
+                            border.color: dropHover ? Style.t.accent
+                                        : blockedVisible ? Qt.alpha(blockedTint, selected ? 0.55 : 0.38)
+                                        : Qt.alpha(Style.t.text, 0.1)
                             HoverHandler { id: rowHover }
 
                             ProgramIcon {
@@ -520,17 +537,21 @@ Item {
                                 tiled: Prefs.tabIconColorMode === "always" || (Prefs.tabIconColorMode === "active_tab" && row.selected)
                             }
                             StatusDot {
+                                id: rowStatusDot
                                 visible: Prefs.showsProgramStatusInTabs && !!row.status && row.status.record.state !== "idle"
                                          && sidebar.statusTabVisible(row.status.record.state)
-                                x: rowIcon.x + rowIcon.width - 5
-                                y: rowIcon.y + rowIcon.height - 6
+                                x: rowIcon.visible ? rowIcon.x + rowIcon.width - 7 : 12
+                                y: rowIcon.visible ? rowIcon.y + rowIcon.height - 9 : (parent.height - height) / 2
                                 z: 2
+                                size: 12
+                                cutoutColor: rowIcon.visible ? row.surfaceColor : "transparent"
                                 status: row.status ? row.status.record.state : ""
+                                kind: row.status && row.status.record.kind ? row.status.record.kind : ""
                                 progress: row.status && row.status.record.progress !== undefined ? row.status.record.progress : null
                             }
                             Text {
-                                anchors.left: rowIcon.right
-                                anchors.leftMargin: 9
+                                anchors.left: rowIcon.visible ? rowIcon.right : (rowStatusDot.visible ? rowStatusDot.right : parent.left)
+                                anchors.leftMargin: rowIcon.visible ? 9 : (rowStatusDot.visible ? 8 : 12)
                                 anchors.right: close.left
                                 anchors.rightMargin: 6
                                 anchors.verticalCenter: parent.verticalCenter

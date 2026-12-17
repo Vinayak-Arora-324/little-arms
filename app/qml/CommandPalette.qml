@@ -22,6 +22,7 @@ Item {
     signal runAction(string name)
 
     readonly property bool inputPage: page === "rename-session" || page === "rename-tab"
+    readonly property bool isHarnessPage: page === "harness" || page === "default-harness"
     readonly property var choicePage: Actions.pages[page] || null
 
     // New Agent Tab: what each host has installed ({ host: { found: [names],
@@ -59,14 +60,14 @@ Item {
             cmd.harnessRequest = "";
             // Before a query, the agent picked last (maybe only just found)
             // gets the selection again; after one, the selection stays.
-            if (cmd.open && cmd.page === "harness") {
+            if (cmd.open && cmd.isHarnessPage) {
                 if (query.text) cmd.refreshKeepingSelection();
                 else cmd.rebuild();
             }
         }
     }
     readonly property string harnessStatus: {
-        if (page !== "harness") return "";
+        if (!isHarnessPage) return "";
         const known = harnessFound[harnessHost];
         if (harnessProbing === harnessHost && !(known && known.at)) return "Looking on " + harnessHostName + "…";
         if (known && known.error) return "Couldn't look on " + harnessHostName + ": " + known.error;
@@ -85,10 +86,12 @@ Item {
         Nav.run("client.tab.new", args);
     }
     function removeSelectedCustom() {
-        if (page !== "harness" || list.currentIndex < 0 || list.currentIndex >= results.count) return false;
+        if (!isHarnessPage || list.currentIndex < 0 || list.currentIndex >= results.count) return false;
         const row = results.get(list.currentIndex);
         if (row.kind !== "harness" || row.section !== "Custom") return false;
         Prefs.customHarnesses = Harnesses.removeCustom(Prefs.customHarnesses, row.command);
+        if (Prefs.defaultHarness === row.command && !Harnesses.byCommand(row.command))
+            Prefs.defaultHarness = "";
         const at = list.currentIndex;
         rebuild();
         list.currentIndex = Math.min(at, results.count - 1);
@@ -143,7 +146,7 @@ Item {
         }
         query.selectAll();
         open = true;
-        if (page === "harness") probeHarnesses(false);
+        if (isHarnessPage) probeHarnesses(false);
         rebuild();
         query.forceActiveFocus();
     }
@@ -207,12 +210,14 @@ Item {
                 push({ kind: "choice", choice: String(c.id), title: c.title, html: Actions.highlight(c.title, m.indices, tint),
                        check: c.id === value || (typeof c.id === "number" && typeof value === "number" && Math.abs(c.id - value) < 0.001) });
             }
-        } else if (page === "harness") {
-            // The plain shell, the agents the tab's host has, then the
-            // user's own; with a query, it can also run or save what's typed.
+        } else if (isHarnessPage) {
+            // The plain shell (or "Ask every time" when setting the default),
+            // the agents the tab's host has, then the user's own; with a query,
+            // it can also run/use or save what's typed.
+            const pickingDefault = page === "default-harness";
             const known = harnessFound[harnessHost];
             const found = known ? known.found : [];
-            const last = Prefs.lastHarness;
+            const current = pickingDefault ? Prefs.defaultHarness : Prefs.lastHarness;
             const add = (entry, extra) => {
                 const m = Actions.match(q, entry.title + " " + entry.command);
                 if (!m) return;
@@ -220,21 +225,32 @@ Item {
                 push(Object.assign({ kind: "harness", title: entry.title, command: entry.command,
                                      html: Actions.highlight(entry.title, inTitle, tint),
                                      glyph: entry.glyph || "", score: m.score,
-                                     check: entry.command === last }, extra || {}));
+                                     check: entry.command === current }, extra || {}));
             };
-            add({ title: "Shell", command: "", glyph: "terminal" }, { detail: "Plain terminal" });
+            if (pickingDefault)
+                add({ title: "Ask every time", command: "", glyph: "" }, { kind: "harness-ask", detail: "Open picker" });
+            else
+                add({ title: "Shell", command: "", glyph: "terminal" }, { detail: "Plain terminal" });
+            let seenCurrent = !current;
             for (const k of Harnesses.known) {
                 if (found.indexOf(k.command) < 0) continue;
+                if (k.command === current) seenCurrent = true;
                 add(k, { detail: k.command });
             }
             const custom = Harnesses.parseCustom(Prefs.customHarnesses);
+            if (pickingDefault && current && !seenCurrent && !custom.some(c => c.command === current)) {
+                const k = Harnesses.byCommand(current);
+                if (k) add(k, { detail: k.command });
+                else add({ title: current, command: current, glyph: "" }, { program: Harnesses.program(current) });
+            }
             for (const c of custom)
                 add({ title: c.title, command: c.command, glyph: "" },
                     { section: "Custom", detail: c.title !== c.command ? c.command : "", program: Harnesses.program(c.command) });
             const typed = Harnesses.entryFromInput(q);
             if (typed) {
                 push({ kind: "harness-run", title: typed.command, command: typed.command, section: "Command",
-                       html: "Run “" + Actions.escapeHtml(typed.command) + "”", program: Harnesses.program(typed.command) });
+                       html: (pickingDefault ? "Use “" : "Run “") + Actions.escapeHtml(typed.command) + (pickingDefault ? "” as default" : "”"),
+                       program: Harnesses.program(typed.command) });
                 if (!custom.some(c => c.command === typed.command))
                     push({ kind: "harness-save", title: typed.title, command: typed.command, section: "Command",
                            html: "Save “" + Actions.escapeHtml(typed.title) + "” as an agent",
@@ -244,7 +260,7 @@ Item {
             if (!q) {
                 for (let i = 0; i < results.count; ++i) {
                     const r = results.get(i);
-                    if (r.kind === "harness" && r.command === last) { list.currentIndex = i; break; }
+                    if ((r.kind === "harness" || r.kind === "harness-ask") && r.command === current) { list.currentIndex = i; break; }
                 }
             }
             if (list.currentIndex < 0) list.currentIndex = results.count > 0 ? 0 : -1;
@@ -297,7 +313,10 @@ Item {
                 if (a.when && !applies(a.when)) continue;
                 const m = Actions.match(q, a.title);
                 if (q && !m) continue;
-                const value = a.setting ? Actions.settingLabel(a.setting, Prefs[a.setting]) : "";
+                const value = a.setting ? Actions.settingLabel(a.setting, Prefs[a.setting])
+                            : a.name === "client.tab.default_agent"
+                                ? (Harnesses.labelFor(Prefs.defaultHarness, Prefs.customHarnesses) || "Ask")
+                            : "";
                 commands.push({ kind: "action", name: a.name, title: a.title, section: q ? "Commands" : "",
                                 html: m ? Actions.highlight(a.title, m.indices, tint) : Actions.escapeHtml(a.title),
                                 detail: value || a.keys || "", chevron: !!a.page, score: m ? m.score : 0,
@@ -346,8 +365,14 @@ Item {
             hide();
             return;
         case "harness":
+        case "harness-ask":
         case "harness-run":
-            launchHarness(row.command);
+            if (page === "default-harness") {
+                Prefs.defaultHarness = row.command || "";
+                hide();
+            } else {
+                launchHarness(row.command);
+            }
             return;
         case "harness-save":
             Prefs.customHarnesses = Harnesses.addCustom(Prefs.customHarnesses, { title: row.title, command: row.command });
@@ -427,6 +452,7 @@ Item {
                             visible: !query.text
                             text: cmd.page === "sessions" ? "Switch to or create a session…"
                                 : cmd.page === "harness" ? "Open a new tab with…"
+                                : cmd.page === "default-harness" ? "Default coding agent…"
                                 : cmd.page === "hosts" ? "Connect to a host…"
                                 : cmd.page === "rename-session" ? "Session name"
                                 : cmd.page === "rename-tab" ? "Tab name"
@@ -458,7 +484,7 @@ Item {
                             } else if (event.key === Qt.Key_Delete && (event.modifiers & Qt.ShiftModifier)) {
                                 // Shift+Delete forgets a custom agent.
                                 event.accepted = cmd.removeSelectedCustom();
-                            } else if (event.key === Qt.Key_R && (event.modifiers & Qt.ControlModifier) && cmd.page === "harness") {
+                            } else if (event.key === Qt.Key_R && (event.modifiers & Qt.ControlModifier) && cmd.isHarnessPage) {
                                 cmd.probeHarnesses(true);
                                 event.accepted = true;
                             } else if (event.key === Qt.Key_Escape) {
@@ -530,7 +556,8 @@ Item {
                     required property string title
                     required property string glyph
                     required property bool tall
-                    readonly property bool hasIcon: kind === "tab" || kind === "harness" || kind === "harness-run"
+                    readonly property bool hasProgramIcon: kind === "tab" || kind === "harness" || kind === "harness-run"
+                    readonly property bool hasIcon: hasProgramIcon || kind === "harness-ask"
                     readonly property bool selected: ListView.isCurrentItem
                     readonly property color fg: selected ? Style.t.onAccent : Style.t.text
                     width: list.width
@@ -545,7 +572,7 @@ Item {
                     }
                     ProgramIcon {
                         id: rowIcon
-                        visible: row.hasIcon
+                        visible: row.hasProgramIcon
                         anchors.left: parent.left
                         anchors.leftMargin: 14
                         anchors.verticalCenter: parent.verticalCenter
@@ -553,6 +580,15 @@ Item {
                         program: row.program
                         title: row.kind === "tab" ? row.title : ""
                         size: row.tall ? 22 : 18
+                    }
+                    Icon {
+                        visible: row.kind === "harness-ask"
+                        anchors.left: parent.left
+                        anchors.leftMargin: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "sparkles"
+                        size: 14
+                        color: row.selected ? Style.t.onAccent : Style.t.textSecondary
                     }
                     Column {
                         anchors.left: parent.left
@@ -626,7 +662,7 @@ Item {
                 height: 30
                 // The picker's search on the tab's host; a click asks again.
                 Text {
-                    visible: cmd.page === "harness" && !!cmd.harnessStatus
+                    visible: cmd.isHarnessPage && !!cmd.harnessStatus
                     anchors.left: parent.left
                     anchors.leftMargin: 12
                     anchors.right: footerHint.left

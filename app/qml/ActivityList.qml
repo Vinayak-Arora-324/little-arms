@@ -12,6 +12,7 @@ Column {
     property string grouping: Prefs.activityGrouping || "priority"
     property bool includeIdle: !!Prefs.showsIdleProgramsInActivity
     property real rowWidth: width
+    property color surfaceColor: Style.t.chrome
     property int textSize: 13
     readonly property int headerTextSize: Math.max(10, textSize - 1)
     readonly property int subTextSize: Math.max(10, textSize - 2)
@@ -103,12 +104,16 @@ Column {
                         size: list.iconSize
                     }
                     StatusDot {
-                        x: icon.x + icon.width - 5
-                        y: icon.y + icon.height - 5
+                        x: icon.x + icon.width - 7
+                        y: icon.y + icon.height - 7
                         z: 2
                         status: row.modelData.state
+                        kind: row.modelData.kind || ""
                         progress: row.modelData.progress
-                        size: 8
+                        size: 12
+                        cutoutColor: rowMouse.containsMouse
+                            ? Qt.tint(list.surfaceColor, Qt.alpha(Style.t.text, 0.06))
+                            : list.surfaceColor
                     }
                     Column {
                         id: rowTextCol
@@ -143,7 +148,7 @@ Column {
                                       + (row.modelData.message ? " · " + row.modelData.message : "")
                                 elide: Text.ElideRight
                                 textFormat: Text.PlainText
-                                color: row.modelData.state === "blocked" ? Style.t.accentText
+                                color: row.modelData.state === "blocked" ? Style.t.warningText
                                      : row.modelData.state === "error" ? Style.t.dangerText : Style.t.textSecondary
                                 font.family: Style.uiFont
                                 font.pixelSize: list.subTextSize

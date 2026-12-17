@@ -590,7 +590,7 @@ Window {
                         if (!r || states.indexOf(r.state) < 0) continue;
                         const key = Activity.seenKey(id, sid, r);
                         if (!seen[key])
-                            out.push({ key: key, sessionId: sess.session_id, windowId: w.window_id, blockId: id });
+                            out.push({ key: key, state: r.state, sessionId: sess.session_id, windowId: w.window_id, blockId: id });
                     }
                 }
             }
@@ -735,10 +735,21 @@ Window {
             return;
         case "session.switch": openSessionPicker(); return;
         // The New Agent Tab picker, for the session named (a session's own
-        // button) or the one shown.
+        // button) or the one shown. When `useDefault` is set and a default
+        // agent is chosen, launch it directly instead of opening the picker.
         case "client.tab.new_agent":
+            if (args && args.useDefault && Prefs.defaultHarness) {
+                const tabArgs = { command: Prefs.defaultHarness, show: true };
+                if (args.session_id) tabArgs.session_id = args.session_id;
+                Nav.run("client.tab.new", tabArgs);
+                return;
+            }
             sessionPicker.close(); settingsWindow.hide();
             commandPalette.show("harness", (args && args.session_id) || "");
+            return;
+        case "client.tab.default_agent":
+            sessionPicker.close(); settingsWindow.hide();
+            commandPalette.show("default-harness", (args && args.session_id) || "");
             return;
         case "session.collapse":
         case "session.expand":

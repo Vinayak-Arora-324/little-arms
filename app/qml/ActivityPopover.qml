@@ -129,6 +129,7 @@ C.Popup {
             ActivityList {
                 id: activity
                 width: parent.width
+                surfaceColor: Style.t.container
                 sessions: pop.sessions
                 blocks: pop.blocks
                 isUnread: pop.isUnread

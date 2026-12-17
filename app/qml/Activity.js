@@ -59,9 +59,9 @@ function tabStatus(window, blocks, isUnread) {
 // in progress. A failure or finish counts only until you've looked at the
 // tab it's in (isUnseen); waiting and working show for as long as they last.
 // shown(state), optional, leaves out states turned off in Settings. Returns
-// the state, or "" when there's nothing to show.
-function sessionState(session, blocks, isUnseen, shown) {
-    var best = "";
+// { state, kind, progress }, or null when there's nothing to show.
+function sessionStatus(session, blocks, isUnseen, shown) {
+    var best = null;
     var windows = session && session.windows ? session.windows : [];
     blocks = blocks || {};
     for (var i = 0; i < windows.length; i++) {
@@ -77,12 +77,26 @@ function sessionState(session, blocks, isUnseen, shown) {
                     continue;
                 if (shown && !shown(r.state))
                     continue;
-                if (best === "" || rank(r.state) < rank(best))
-                    best = r.state;
+                var better = !best || rank(r.state) < rank(best.state);
+                if (!better && rank(r.state) === rank(best.state))
+                    better = (r.updated_at || "") > (best.updatedAt || "");
+                if (better) {
+                    best = {
+                        state: r.state,
+                        kind: r.kind || "",
+                        progress: r.progress === undefined ? null : r.progress,
+                        updatedAt: r.updated_at || "",
+                    };
+                }
             }
         }
     }
     return best;
+}
+
+function sessionState(session, blocks, isUnseen, shown) {
+    var s = sessionStatus(session, blocks, isUnseen, shown);
+    return s ? s.state : "";
 }
 
 // The key a status is marked seen under. It carries the update time, so a

@@ -188,6 +188,14 @@ Item {
                         readonly property bool nextActive: index + 1 < strip.windows.length
                                                            && strip.windows[index + 1].window_id === bar.view.active_window_id
                         readonly property var status: Activity.tabStatus(modelData, bar.blocks)
+                        readonly property bool blockedVisible: Prefs.showsProgramStatusInTabs && !!status
+                                                             && status.record.state === "blocked"
+                                                             && bar.statusTabVisible("blocked")
+                        readonly property color blockedTint: Style.t.palette && Style.t.palette[3] ? Style.t.palette[3] : "#e8c46c"
+                        readonly property color surfaceColor: dropHover ? Qt.tint(Style.t.container, Qt.alpha(Style.t.accent, 0.25))
+                                                            : active ? (blockedVisible ? Qt.tint(Style.t.containerActive, Qt.alpha(blockedTint, 0.14)) : Style.t.containerActive)
+                                                            : blockedVisible ? Qt.tint(Style.t.container, Qt.alpha(blockedTint, tabMouse.containsMouse ? 0.16 : 0.10))
+                                                            : tabMouse.containsMouse ? Qt.tint(Style.t.container, Qt.alpha(Style.t.text, 0.04)) : Style.t.container
                         readonly property bool dropHover: {
                             const p = mapFromItem(bar, bar.dragPoint.x, bar.dragPoint.y);
                             // Only the part of the strip that's showing counts.
@@ -210,11 +218,11 @@ Item {
                         Rectangle {
                             anchors.fill: parent
                             radius: Style.capsule(height)
-                            color: tab.dropHover ? Qt.alpha(Style.t.accent, 0.25)
-                                 : tab.active ? Style.t.containerActive
-                                 : tabMouse.containsMouse ? Qt.alpha(Style.t.text, 0.04) : "transparent"
-                            border.width: tab.active || tab.dropHover ? 1 : 0
-                            border.color: tab.dropHover ? Style.t.accent : Qt.alpha(Style.t.text, 0.1)
+                            color: tab.dropHover || tab.active || tab.blockedVisible || tabMouse.containsMouse ? tab.surfaceColor : "transparent"
+                            border.width: tab.active || tab.dropHover || tab.blockedVisible ? 1 : 0
+                            border.color: tab.dropHover ? Style.t.accent
+                                        : tab.blockedVisible ? Qt.alpha(tab.blockedTint, tab.active ? 0.55 : 0.38)
+                                        : Qt.alpha(Style.t.text, 0.1)
                         }
                         ProgramIcon {
                             id: tabIcon
@@ -228,18 +236,22 @@ Item {
                             tiled: Prefs.tabIconColorMode === "always" || (Prefs.tabIconColorMode === "active_tab" && tab.active)
                         }
                         StatusDot {
+                            id: tabStatusDot
                             visible: Prefs.showsProgramStatusInTabs && !!tab.status && tab.status.record.state !== "idle"
                                      && bar.statusTabVisible(tab.status.record.state)
-                            x: tabIcon.x + tabIcon.size - 5
-                            y: tabIcon.y + tabIcon.height - 6
+                            x: tabIcon.visible ? tabIcon.x + tabIcon.size - 7 : 12
+                            y: tabIcon.visible ? tabIcon.y + tabIcon.height - 9 : (parent.height - height) / 2
                             z: 2
+                            size: 12
+                            cutoutColor: tabIcon.visible ? tab.surfaceColor : "transparent"
                             status: tab.status ? tab.status.record.state : ""
+                            kind: tab.status && tab.status.record.kind ? tab.status.record.kind : ""
                             progress: tab.status && tab.status.record.progress !== undefined ? tab.status.record.progress : null
                         }
                         FadeText {
                             id: tabText
-                            anchors.left: tabIcon.right
-                            anchors.leftMargin: 9
+                            anchors.left: tabIcon.visible ? tabIcon.right : (tabStatusDot.visible ? tabStatusDot.right : parent.left)
+                            anchors.leftMargin: tabIcon.visible ? 9 : (tabStatusDot.visible ? 8 : 12)
                             anchors.right: parent.right
                             anchors.rightMargin: 12
                             anchors.verticalCenter: parent.verticalCenter
@@ -332,15 +344,17 @@ Item {
             onClicked: activityPopover.visible ? activityPopover.close() : activityPopover.openUnder(eye)
             Rectangle {
                 visible: bar.attention.length > 0
-                width: 7; height: 7; radius: 3.5
-                x: parent.width - 9; y: 4
-                color: Style.t.accent
+                width: 8; height: 8; radius: 4
+                x: parent.width - 9; y: 3
+                color: bar.attention.some(a => a.state === "blocked")
+                     ? (Style.t.palette && Style.t.palette[3] ? Style.t.palette[3] : "#e8c46c")
+                     : (Style.t.palette && Style.t.palette[1] ? Style.t.palette[1] : "#ef6b73")
                 border.width: 1
                 border.color: Style.t.chrome
             }
         }
         IconButton { icon: "command"; onClicked: bar.paletteRequested("") }
-        IconButton { icon: "sparkles"; onClicked: Nav.run("client.tab.new_agent") }
+        IconButton { icon: "sparkles"; onClicked: Nav.run("client.tab.default_agent") }
         IconButton { icon: "plus"; iconSize: 17; onClicked: Nav.run("client.tab.new") }
     }
 

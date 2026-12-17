@@ -91,6 +91,11 @@ paths["volume-x"] = "<path d=\"M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1
 paths["upload"] = "<path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\" /> <polyline points=\"17 8 12 3 7 8\" /> <line x1=\"12\" x2=\"12\" y1=\"3\" y2=\"15\" />";
 paths["wrench"] = "<path d=\"M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z\" />";
 
+// Compact interior glyphs for StatusDot badges (blocked, error).
+paths["badge-exclamation"] = "<path d=\"M12 5v8\" /> <path d=\"M12 18.5h.01\" />";
+paths["badge-question"] = "<path d=\"M8.5 8.5a3.5 3.5 0 0 1 6.7 1.3c0 2-3.2 2.5-3.2 4.2\" /> <path d=\"M12 19h.01\" />";
+paths["badge-x"] = "<path d=\"M16.5 7.5 7.5 16.5\" /> <path d=\"m7.5 7.5 9 9\" />";
+
 function svg(name, color, strokeWidth) {
     var body = paths[name] || "";
     return '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="'

@@ -1373,6 +1373,11 @@ fn derive_surfaces(obj: &mut Map<String, Value>) {
         "dangerText".into(),
         state_text(&fg, &red, &state_on).into(),
     );
+    let yellow = obj["palette"].as_array().and_then(|p| p.get(3)).and_then(Value::as_str).unwrap_or("#e8c46c").to_string();
+    obj.insert(
+        "warningText".into(),
+        state_text(&fg, &yellow, &state_on).into(),
+    );
 }
 
 /// Standard xterm 256-color entries 16..=255.
@@ -1543,8 +1548,8 @@ mod tests {
 
     #[test]
     fn state_text_reads() {
-        let t = surfaces("#0e1116", "#0a0d12", "#e7edf3", "#3262c0", &["#1b1e23", "#ef6b73"]);
-        for k in ["accentText", "dangerText"] {
+        let t = surfaces("#0e1116", "#0a0d12", "#e7edf3", "#3262c0", &["#1b1e23", "#ef6b73", "#8fcf7a", "#e8c46c"]);
+        for k in ["accentText", "dangerText", "warningText"] {
             let c = t[k].as_str().unwrap();
             for on in state_text_surfaces("#0e1116", "#0a0d12", "#e7edf3") {
                 let on = on.as_str();
@@ -1555,8 +1560,8 @@ mod tests {
 
     #[test]
     fn state_text_reads_on_low_contrast_light_theme() {
-        let t = surfaces("#f0f0f0", "#f0f0f0", "#666666", "#3262c0", &["#1b1e23", "#ef6b73"]);
-        for k in ["accentText", "dangerText"] {
+        let t = surfaces("#f0f0f0", "#f0f0f0", "#666666", "#3262c0", &["#1b1e23", "#ef6b73", "#8fcf7a", "#e8c46c"]);
+        for k in ["accentText", "dangerText", "warningText"] {
             let c = t[k].as_str().unwrap();
             for on in state_text_surfaces("#f0f0f0", "#f0f0f0", "#666666") {
                 assert!(contrast(c, &on) >= 4.5, "{k} {c} on {on}");
