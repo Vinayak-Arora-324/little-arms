@@ -1,7 +1,8 @@
 //! Automatic session names. A session whose panes are all in one folder is
 //! named after that folder (its git root when the host is local); one whose
 //! panes are in several folders goes back to the random name the server gave
-//! it. A name the user picked is never touched.
+//! it. A stray pane in the home folder (`~`) is ignored when other panes are
+//! in a non-home folder. A name the user picked is never touched.
 //!
 //! The server doesn't say whether a label is its default or someone's
 //! choice, so what we know about each session's name is kept here: the
@@ -111,6 +112,22 @@ pub(super) fn is_default_label(label: &str) -> bool {
     ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
 }
 
+/// Whether `dir` is a home folder (`home` on a local host; `/root`,
+/// `/home/<user>`, or `/Users/<user>` on a remote host).
+pub(super) fn is_home_dir(dir: &str, home: Option<&str>) -> bool {
+    let dir = dir.trim_end_matches('/');
+    if dir.is_empty() {
+        return false;
+    }
+    match home {
+        Some(home) => dir == home.trim_end_matches('/'),
+        None => {
+            let parts: Vec<&str> = dir.split('/').skip(1).collect();
+            dir == "/root" || (parts.len() == 2 && matches!(parts[0], "home" | "Users"))
+        }
+    }
+}
+
 /// A folder's name as a session name: its last component, `~` for a home
 /// folder. `home` is this computer's home folder, for a local host; on a
 /// remote one, `/root`, `/home/<user>` and `/Users/<user>` count as home.
@@ -119,14 +136,7 @@ pub(super) fn folder_name(dir: &str, home: Option<&str>) -> String {
     if dir.is_empty() {
         return "/".into();
     }
-    let is_home = match home {
-        Some(home) => dir == home.trim_end_matches('/'),
-        None => {
-            let parts: Vec<&str> = dir.split('/').skip(1).collect();
-            dir == "/root" || (parts.len() == 2 && matches!(parts[0], "home" | "Users"))
-        }
-    };
-    if is_home {
+    if is_home_dir(dir, home) {
         return "~".into();
     }
     dir.rsplit('/').next().unwrap_or(dir).to_string()
@@ -182,7 +192,14 @@ pub(super) fn decide(
     if fresh_default {
         record.random = Some(label.to_string());
     }
-    match names.as_slice() {
+    // A stray home-directory shell (for example a tab opened from another Rex
+    // client without Little Arms' session-folder cwd) shouldn't override a
+    // project session's name. Only treat `~` as the session's folder when
+    // every pane is in home.
+    let non_home: Vec<String> =
+        folders.iter().filter(|d| !is_home_dir(d, home)).map(|d| folder_name(d, home)).collect();
+    let effective = if non_home.is_empty() { &names } else { &non_home };
+    match effective.as_slice() {
         // Nothing known yet: leave it as it is.
         [] => keep(record),
         [base] => {
@@ -317,6 +334,54 @@ mod tests {
         // Named after a folder before we knew its random name.
         let d = decide("NasaApp", &set(&["/p/NasaApp", "/p/Other"]), &NameRecord::default(), &none(), None);
         assert_eq!(d.label.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn home_pane_alongside_project_keeps_project_name() {
+        let known = NameRecord {
+            random: Some("humming-pine".into()),
+            auto: Some("Not-NotebookLM".into()),
+            ..Default::default()
+        };
+        let folders = set(&["/home/me", "/home/me/Projects/Not-NotebookLM"]);
+        // A stray `~` tab (e.g. from iPhone Rex) doesn't revert the session name.
+        let d = decide("Not-NotebookLM", &folders, &known, &none(), Some("/home/me"));
+        assert_eq!(d.label, None);
+        assert_eq!(d.record.auto.as_deref(), Some("Not-NotebookLM"));
+        // If it had already reverted to the random name, it restores the project name.
+        let d = decide("humming-pine", &folders, &known, &none(), Some("/home/me"));
+        assert_eq!(d.label.as_deref(), Some("Not-NotebookLM"));
+        // Remote host: `/home/<user>` is also treated as home.
+        let remote_folders = set(&["/home/deploy", "/srv/app"]);
+        let d = decide("floral-ridge", &remote_folders, &NameRecord::default(), &none(), None);
+        assert_eq!(d.label.as_deref(), Some("app"));
+    }
+
+    #[test]
+    fn all_panes_in_home_still_name_home() {
+        let d = decide("floral-ridge", &set(&["/home/me"]), &NameRecord::default(), &none(), Some("/home/me"));
+        assert_eq!(d.label.as_deref(), Some("~"));
+        // Moving one pane into a project upgrades the session from `~` to that project.
+        let d = decide(
+            "~",
+            &set(&["/home/me", "/home/me/Projects/Not-NotebookLM"]),
+            &d.record,
+            &none(),
+            Some("/home/me"),
+        );
+        assert_eq!(d.label.as_deref(), Some("Not-NotebookLM"));
+    }
+
+    #[test]
+    fn multiple_projects_with_home_still_revert_to_random() {
+        let known = NameRecord {
+            random: Some("humming-pine".into()),
+            auto: Some("Not-NotebookLM".into()),
+            ..Default::default()
+        };
+        let folders = set(&["/home/me", "/p/Not-NotebookLM", "/p/Other"]);
+        let d = decide("Not-NotebookLM", &folders, &known, &none(), Some("/home/me"));
+        assert_eq!(d.label.as_deref(), Some("humming-pine"));
     }
 
     #[test]

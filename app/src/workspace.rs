@@ -2016,15 +2016,20 @@ impl State {
         if self.local { git_root(&dir).unwrap_or(dir) } else { dir }
     }
 
+    fn local_home(&self) -> Option<String> {
+        if self.local { std::env::var("HOME").ok().filter(|h| h.starts_with('/')) } else { None }
+    }
+
     fn record_session_cwd(&self, session: &str) {
         let Some(view) = self.views.get(session) else { return };
         let candidates = session_cwd_candidates(view, None, self.focused_block_in(session).as_deref());
-        for block in candidates {
-            if let Some(dir) = self.blocks.get(&block).and_then(|i| working_dir_for(i, self.local)) {
-                let dir = self.normalize_session_cwd(dir);
-                session_cwd_store().lock().unwrap().set(&self.host_key, session, dir);
-                return;
-            }
+        let home = self.local_home();
+        let dirs = candidates
+            .into_iter()
+            .filter_map(|block| self.blocks.get(&block).and_then(|i| working_dir_for(i, self.local)))
+            .map(|dir| self.normalize_session_cwd(dir));
+        if let Some(dir) = preferred_session_cwd(dirs, home.as_deref()) {
+            session_cwd_store().lock().unwrap().set(&self.host_key, session, dir);
         }
     }
 
@@ -2070,7 +2075,7 @@ impl State {
         let Some(label) = self.order.iter().find(|(id, _)| id == session).map(|(_, l)| l.clone()) else { return };
         let taken: HashSet<&str> =
             self.order.iter().filter(|(id, _)| id != session).map(|(_, l)| l.as_str()).collect();
-        let home = if self.local { std::env::var("HOME").ok().filter(|h| h.starts_with('/')) } else { None };
+        let home = self.local_home();
         let folders = self.session_folders(session);
         let known = naming::name_store().lock().unwrap().get(session);
         let decision = naming::decide(&label, &folders, &known, &taken, home.as_deref());
@@ -2738,6 +2743,20 @@ impl State {
     }
 }
 
+/// Pick the directory to remember for a session from its candidate panes:
+/// prefer the first non-home directory so a stray `~` tab (e.g. opened from
+/// another Rex client) doesn't clobber a project session's saved folder.
+fn preferred_session_cwd(dirs: impl IntoIterator<Item = String>, home: Option<&str>) -> Option<String> {
+    let mut fallback = None;
+    for dir in dirs {
+        if !naming::is_home_dir(&dir, home) {
+            return Some(dir);
+        }
+        fallback.get_or_insert(dir);
+    }
+    fallback
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2854,6 +2873,21 @@ mod tests {
         assert_eq!(after_remove.get("session:3").as_deref(), Some("/srv/app"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn preferred_session_cwd_skips_home_when_project_present() {
+        let dirs = vec!["/home/me".to_string(), "/home/me/Projects/Not-NotebookLM".to_string()];
+        assert_eq!(
+            preferred_session_cwd(dirs, Some("/home/me")).as_deref(),
+            Some("/home/me/Projects/Not-NotebookLM")
+        );
+        assert_eq!(
+            preferred_session_cwd(vec!["/home/me".to_string()], Some("/home/me")).as_deref(),
+            Some("/home/me")
+        );
+        let remote_dirs = vec!["/home/deploy".to_string(), "/srv/app".to_string()];
+        assert_eq!(preferred_session_cwd(remote_dirs, None).as_deref(), Some("/srv/app"));
     }
 
     #[test]
